@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    # Workflows réutilisables du projet : une seule PR par version de .github.
+    groups:
+      workflows-du-projet:
+        patterns: ["labatailledefrance/*"]
