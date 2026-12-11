@@ -8,6 +8,10 @@ on:
 permissions: {}
 
 jobs:
+  rust:
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
+    permissions:
+      contents: read
   securite:
     uses: labatailledefrance/.github/.github/workflows/securite.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:

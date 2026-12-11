@@ -1,0 +1,240 @@
+//! Base d'analyse : un fichier DuckDB, où chaque outil écrit ses relevés.
+//!
+//! Un **relevé** est le passage d'un outil sur un dépôt, à un commit donné. Les relevés
+//! s'accumulent, comme des métriques horodatées : on peut comparer deux versions. Les
+//! vues `v_*` ne gardent que le dernier relevé de chaque dépôt ; c'est ce qu'interrogent
+//! les commandes. La clé commune à toutes les tables est le **chemin** d'une fonction ou
+//! d'un type (`beta1_server::zombies::peupler`), sans version.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use duckdb::types::Value;
+use duckdb::{Connection, params};
+
+use crate::ecs::Ecs;
+use crate::index::IndexDepot;
+
+const SCHEMA: &str = r#"
+CREATE SEQUENCE IF NOT EXISTS releves_id;
+CREATE TABLE IF NOT EXISTS releves (
+    id INTEGER PRIMARY KEY DEFAULT nextval('releves_id'),
+    depot VARCHAR NOT NULL,
+    outil VARCHAR NOT NULL,
+    revision VARCHAR,
+    branche VARCHAR,
+    modifie BOOLEAN,
+    date TIMESTAMP DEFAULT current_localtimestamp()
+);
+-- Fonctions et méthodes définies dans le dépôt.
+CREATE TABLE IF NOT EXISTS fonctions (
+    releve INTEGER, chemin VARCHAR, symbole VARCHAR, nom VARCHAR, genre VARCHAR,
+    paquet VARCHAR, cible VARCHAR, fichier VARCHAR, ligne_debut INTEGER, ligne_fin INTEGER,
+    lignes INTEGER, test BOOLEAN
+);
+-- Liens entre fonctions : appel, reference (fonction passée en valeur), implementation
+-- (méthode de trait vers une implémentation), plugin (add_plugins vers build), systeme
+-- (build vers un système qu'il enregistre), ordre (build vers un système nommé dans un
+-- after ou un before : pas un appel). `appele` peut être hors du dépôt.
+CREATE TABLE IF NOT EXISTS appels (
+    releve INTEGER, appelant VARCHAR, appele VARCHAR, genre VARCHAR, nombre INTEGER,
+    fichier VARCHAR, ligne INTEGER
+);
+-- Types définis, avec leurs derives (Component, Resource, Message, SystemSet…).
+CREATE TABLE IF NOT EXISTS types (
+    releve INTEGER, chemin VARCHAR, nom VARCHAR, derives VARCHAR, fichier VARCHAR, ligne INTEGER
+);
+-- Systèmes enregistrés (add_systems, add_observer) ; listes séparées par « ; ».
+CREATE TABLE IF NOT EXISTS systemes (
+    releve INTEGER, systeme VARCHAR, enregistre_par VARCHAR, planification VARCHAR,
+    ensembles VARCHAR, apres VARCHAR, avant VARCHAR, conditions VARCHAR, chaine INTEGER,
+    rang INTEGER, fichier VARCHAR, ligne INTEGER
+);
+-- Ce que chaque système touche : genre (composant, ressource, message, evenement,
+-- commandes, monde, local, entree, rendu, autre) et mode (lecture, ecriture, avec, sans,
+-- change, existence, modification, declencheur, structure, exclusif, local, entree, autre).
+CREATE TABLE IF NOT EXISTS acces (
+    releve INTEGER, systeme VARCHAR, donnee VARCHAR, genre VARCHAR, mode VARCHAR,
+    optionnel BOOLEAN, parametre VARCHAR
+);
+-- Ensembles configurés (configure_sets) : l'ordre des phases.
+CREATE TABLE IF NOT EXISTS ensembles (
+    releve INTEGER, planification VARCHAR, ensemble VARCHAR, chaine INTEGER, rang INTEGER,
+    apres VARCHAR, avant VARCHAR, fichier VARCHAR, ligne INTEGER
+);
+CREATE OR REPLACE VIEW releves_courants AS
+    SELECT max(id) AS id, depot FROM releves WHERE outil = 'graphe' GROUP BY depot;
+CREATE OR REPLACE VIEW v_fonctions AS
+    SELECT r.depot, t.* FROM fonctions t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_appels AS
+    SELECT r.depot, t.* FROM appels t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_types AS
+    SELECT r.depot, t.* FROM types t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_systemes AS
+    SELECT r.depot, t.* FROM systemes t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_acces AS
+    SELECT r.depot, t.* FROM acces t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_ensembles AS
+    SELECT r.depot, t.* FROM ensembles t JOIN releves_courants r ON t.releve = r.id;
+"#;
+
+pub fn ouvrir(chemin: &Path) -> Result<Connection> {
+    if let Some(d) = chemin.parent() {
+        std::fs::create_dir_all(d).with_context(|| d.display().to_string())?;
+    }
+    let conn = Connection::open(chemin).with_context(|| chemin.display().to_string())?;
+    conn.execute_batch(SCHEMA).context("schéma de la base")?;
+    Ok(conn)
+}
+
+pub struct Revision {
+    pub revision: Option<String>,
+    pub branche: Option<String>,
+    pub modifie: bool,
+}
+
+pub fn nouveau_releve(conn: &Connection, depot: &str, outil: &str, r: &Revision) -> Result<i64> {
+    let id = conn.query_row(
+        "INSERT INTO releves (depot, outil, revision, branche, modifie) VALUES (?, ?, ?, ?, ?) RETURNING id",
+        params![depot, outil, r.revision, r.branche, r.modifie],
+        |row| row.get(0),
+    )?;
+    Ok(id)
+}
+
+fn liste(v: &[String]) -> Option<String> {
+    (!v.is_empty()).then(|| v.join("; "))
+}
+
+/// Écrit le graphe d'appels et le graphe ECS d'un relevé.
+pub fn ecrire_graphe(conn: &Connection, releve: i64, index: &IndexDepot, ecs: &Ecs) -> Result<()> {
+    let mut a = conn.appender("fonctions")?;
+    for f in &index.fonctions {
+        a.append_row(params![
+            releve,
+            f.chemin,
+            f.symbole,
+            f.nom,
+            f.genre,
+            f.paquet,
+            f.cible,
+            f.fichier,
+            f.ligne_debut,
+            f.ligne_fin,
+            f.ligne_fin - f.ligne_debut + 1,
+            f.test
+        ])?;
+    }
+    a.flush()?;
+    let mut a = conn.appender("appels")?;
+    for e in &index.aretes {
+        a.append_row(params![releve, e.appelant, e.appele, e.genre, e.nombre, e.fichier, e.ligne])?;
+    }
+    a.flush()?;
+    let mut a = conn.appender("types")?;
+    for t in &index.types {
+        a.append_row(params![releve, t.chemin, t.nom, liste(&t.derives), t.fichier, t.ligne])?;
+    }
+    a.flush()?;
+    let mut a = conn.appender("systemes")?;
+    for s in &ecs.systemes {
+        a.append_row(params![
+            releve,
+            s.systeme,
+            s.enregistre_par,
+            s.planification,
+            liste(&s.ensembles),
+            liste(&s.apres),
+            liste(&s.avant),
+            liste(&s.conditions),
+            s.chaine,
+            s.rang,
+            s.fichier,
+            s.ligne
+        ])?;
+    }
+    a.flush()?;
+    let mut a = conn.appender("acces")?;
+    for x in &ecs.acces {
+        a.append_row(params![releve, x.systeme, x.donnee, x.genre, x.mode, x.optionnel, x.parametre])?;
+    }
+    a.flush()?;
+    let mut a = conn.appender("ensembles")?;
+    for e in &ecs.ensembles {
+        a.append_row(params![
+            releve,
+            e.planification,
+            e.ensemble,
+            e.chaine,
+            e.rang,
+            liste(&e.apres),
+            liste(&e.avant),
+            e.fichier,
+            e.ligne
+        ])?;
+    }
+    a.flush()?;
+    Ok(())
+}
+
+fn valeur(v: Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::Boolean(b) => if b { "oui" } else { "non" }.into(),
+        Value::TinyInt(n) => n.to_string(),
+        Value::SmallInt(n) => n.to_string(),
+        Value::Int(n) => n.to_string(),
+        Value::BigInt(n) => n.to_string(),
+        Value::HugeInt(n) => n.to_string(),
+        Value::UTinyInt(n) => n.to_string(),
+        Value::USmallInt(n) => n.to_string(),
+        Value::UInt(n) => n.to_string(),
+        Value::UBigInt(n) => n.to_string(),
+        Value::Float(x) => x.to_string(),
+        Value::Double(x) => x.to_string(),
+        Value::Text(s) | Value::Enum(s) => s,
+        Value::List(l) | Value::Array(l) => format!("[{}]", l.into_iter().map(valeur).collect::<Vec<_>>().join(", ")),
+        autre => format!("{autre:?}"),
+    }
+}
+
+/// Résultat d'une requête : noms des colonnes et lignes, en texte.
+pub fn requete(conn: &Connection, sql: &str) -> Result<(Vec<String>, Vec<Vec<String>>)> {
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt.query([])?;
+    let colonnes = rows.as_ref().map(|s| s.column_names()).unwrap_or_default();
+    let mut lignes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut l = Vec::with_capacity(colonnes.len());
+        for i in 0..colonnes.len() {
+            l.push(valeur(row.get::<_, Value>(i)?));
+        }
+        lignes.push(l);
+    }
+    Ok((colonnes, lignes))
+}
+
+/// Tableau aligné, en Markdown (lisible dans un terminal et collable dans une note).
+pub fn tableau(colonnes: &[String], lignes: &[Vec<String>]) -> String {
+    let mut largeurs: Vec<usize> = colonnes.iter().map(|c| c.chars().count()).collect();
+    for l in lignes {
+        for (i, c) in l.iter().enumerate() {
+            largeurs[i] = largeurs[i].max(c.chars().count());
+        }
+    }
+    let ligne = |cellules: &[String]| {
+        let c: Vec<String> = cellules
+            .iter()
+            .enumerate()
+            .map(|(i, x)| format!("{x}{}", " ".repeat(largeurs[i] - x.chars().count())))
+            .collect();
+        format!("| {} |\n", c.join(" | "))
+    };
+    let mut s = ligne(colonnes);
+    let tirets: Vec<String> = largeurs.iter().map(|&n| "-".repeat(n)).collect();
+    s.push_str(&format!("|-{}-|\n", tirets.join("-|-")));
+    for l in lignes {
+        s.push_str(&ligne(l));
+    }
+    s
+}
