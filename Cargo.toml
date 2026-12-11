@@ -1,0 +1,32 @@
+[package]
+name = "analyse"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+description = "La Bataille de France : outils d'analyse du code (graphe d'appels, graphe ECS), dans une base DuckDB."
+repository = "https://github.com/labatailledefrance/analyse"
+publish = false
+
+# Versions exactes, à leur dernière version publiée.
+[dependencies]
+anyhow = "=1.0.105"
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+# Base d'analyse : DuckDB embarqué (compilé avec le binaire).
+duckdb = { version = "=1.20001.0", features = ["bundled"] }
+# Positions des nœuds de syn (ligne, colonne) : pour les relier aux occurrences de SCIP.
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
+# Index SCIP de rust-analyzer (protobuf). `protobuf` à la version exacte qu'épingle
+# `scip` : son trait `Message` lit l'index.
+scip = "=0.10.0"
+protobuf = "=3.7.2"
+# Signatures des systèmes Bevy et appels add_systems.
+syn = { version = "=3.0.10", features = ["full", "visit"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
