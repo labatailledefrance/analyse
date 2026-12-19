@@ -22,6 +22,11 @@ scip = "=0.10.0"
 protobuf = "=3.7.2"
 # Signatures des systèmes Bevy et appels add_systems.
 syn = { version = "=3.0.10", features = ["full", "visit"] }
+# Configuration des règles (analyse.toml) et dette acceptée (analyse-dette.toml).
+serde = { version = "=1.0.230", features = ["derive"] }
+toml = "=1.2.3"
+# Motifs interdits des règles (20 Hz en dur…).
+regex = "=1.13.2"
 
 [lints.rust]
 unsafe_code = "forbid"

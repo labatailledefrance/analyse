@@ -1,12 +1,18 @@
 //! `analyse` : outils d'analyse du code de La Bataille de France.
 //!
 //! Chaque outil écrit ses relevés dans une base DuckDB commune ; les commandes de requête
-//! la lisent. Premier outil : le graphe d'appels et le graphe ECS des dépôts Rust.
+//! la lisent : graphe d'appels et graphe ECS des dépôts Rust, archéologie git, mesures de
+//! structure, règles d'architecture (CI) et revue d'une branche avant sa PR.
 
+mod archeologie;
 mod base;
 mod ecs;
 mod graphe;
 mod index;
+mod mesures;
+mod rapport;
+mod regles;
+mod revue;
 mod symbole;
 
 use std::collections::BTreeMap;
@@ -109,8 +115,53 @@ enum Commande {
     /// Couplage entre domaines : données écrites par un module et lues par un autre.
     Couplage,
     /// Requête SQL libre sur la base (vues v_fonctions, v_appels, v_types, v_systemes,
-    /// v_acces, v_ensembles ; tables brutes avec tous les relevés).
+    /// v_acces, v_ensembles, v_git_fichiers, v_git_paires ; tables brutes avec tous les relevés).
     Sql { requete: String },
+    /// Archéologie git : commits, lignes ajoutées et retirées par fichier, fichiers modifiés ensemble.
+    Archeologie {
+        #[arg(required = true)]
+        depots: Vec<PathBuf>,
+        /// Historique relevé.
+        #[arg(long, default_value = "HEAD")]
+        reference: String,
+    },
+    /// Règles d'architecture d'un dépôt (analyse.toml), hors de la dette acceptée
+    /// (analyse-dette.toml) : échoue sur toute nouvelle infraction. Réindexe le dépôt si son
+    /// dernier relevé n'est pas celui de HEAD.
+    Regles {
+        depot: PathBuf,
+        /// Réécrit la dette, rétrécie de ce qui est résorbé.
+        #[arg(long)]
+        dette: bool,
+        /// Avec --dette : accepter aussi les infractions actuelles (introduction d'une règle,
+        /// sur décision explicite).
+        #[arg(long, requires = "dette")]
+        accepter: bool,
+        /// Rapport en Markdown dans ce fichier (en plus de la sortie standard).
+        #[arg(short = 'o', long)]
+        sortie: Option<PathBuf>,
+    },
+    /// Revue d'une branche avant sa PR : fichiers et fonctions touchés, mesurés, règles, et
+    /// les questions à se poser sur l'implémentation.
+    Revue {
+        depot: PathBuf,
+        /// Référence de comparaison (la branche est comparée à son ancêtre commun avec elle).
+        #[arg(long, default_value = "origin/main")]
+        depuis: String,
+        #[arg(short = 'o', long)]
+        sortie: Option<PathBuf>,
+    },
+    /// Rapport de structure de plusieurs dépôts : CSV et graphes des modules.
+    Rapport {
+        #[arg(required = true)]
+        depots: Vec<PathBuf>,
+        /// Dossier de sortie.
+        #[arg(short = 'o', long, default_value = "data/generated/analyse/rapport")]
+        sortie: PathBuf,
+        /// Dossier de la documentation (OPEN-PROBLEMS.md) : décisions citées dans le code.
+        #[arg(long)]
+        documentation: Option<PathBuf>,
+    },
 }
 
 fn git(depot: &Path, args: &[&str]) -> Option<String> {
@@ -160,6 +211,24 @@ fn indexer(conn: &duckdb::Connection, base: &Path, depot: &Path) -> Result<()> {
         eprintln!("  fichiers que syn n'a pas lus : {}", ecs.illisibles.join(", "));
     }
     Ok(())
+}
+
+/// Nom d'un dépôt d'après son dossier.
+fn nom_depot(depot: &Path) -> Result<(PathBuf, String)> {
+    let depot = depot.canonicalize().with_context(|| depot.display().to_string())?;
+    let nom = depot.file_name().and_then(|n| n.to_str()).context("nom du dépôt")?.to_string();
+    Ok((depot, nom))
+}
+
+/// Réindexe le dépôt si son dernier relevé n'est pas celui de HEAD, sans modification.
+fn assurer_releve(conn: &duckdb::Connection, base: &Path, depot: &Path) -> Result<()> {
+    let (depot, nom) = nom_depot(depot)?;
+    let head = git(&depot, &["rev-parse", "HEAD"]);
+    let modifie = git(&depot, &["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+    match base::dernier_releve(conn, &nom)? {
+        Some((rev, false)) if rev == head && !modifie => Ok(()),
+        _ => indexer(conn, base, &depot),
+    }
 }
 
 fn ecrire(texte: &str, sortie: Option<&Path>) -> Result<()> {
@@ -229,6 +298,75 @@ fn lancer(cli: Cli) -> Result<()> {
         Commande::Sql { requete } => {
             let (c, l) = base::requete(&conn, &requete)?;
             print!("{}", base::tableau(&c, &l));
+        }
+        Commande::Archeologie { depots, reference } => {
+            for d in &depots {
+                let (d, nom) = nom_depot(d)?;
+                let h = archeologie::relever(&d, &reference)?;
+                let revision = base::Revision {
+                    revision: git(&d, &["rev-parse", &reference]),
+                    branche: git(&d, &["branch", "--show-current"]),
+                    modifie: false,
+                };
+                let releve = base::nouveau_releve(&conn, &nom, "archeologie", &revision)?;
+                base::ecrire_archeologie(&conn, releve, &h)?;
+                println!(
+                    "{nom} : {} commits, {} fichiers Rust, {} paires de fichiers",
+                    h.commits,
+                    h.fichiers.len(),
+                    h.paires.len()
+                );
+            }
+        }
+        Commande::Regles { depot, dette, accepter, sortie } => {
+            assurer_releve(&conn, &cli.base, &depot)?;
+            let (racine, nom) = nom_depot(&depot)?;
+            let config = regles::Config::lire(&racine)?;
+            let ancienne = regles::Dette::lire(&racine)?;
+            let donnees = mesures::charger(&conn)?;
+            let verdict = regles::verifier(&donnees, &nom, &racine, &config, &ancienne)?;
+            let texte = regles::rapport(&nom, &verdict, &ancienne);
+            print!("{texte}");
+            if let Some(f) = &sortie {
+                std::fs::write(f, &texte).with_context(|| f.display().to_string())?;
+            }
+            if dette {
+                let nouvelle = if accepter { verdict.actuelle.clone() } else { verdict.retrecie.clone() };
+                if nouvelle != ancienne {
+                    nouvelle.ecrire(&racine)?;
+                    eprintln!("dette réécrite : {} entrée(s) ({})", nouvelle.total(), regles::DETTE);
+                }
+                if accepter {
+                    return Ok(());
+                }
+            }
+            if !verdict.infractions.is_empty() {
+                bail!("{} infraction(s) aux règles d'architecture", verdict.infractions.len());
+            }
+        }
+        Commande::Revue { depot, depuis, sortie } => {
+            assurer_releve(&conn, &cli.base, &depot)?;
+            let (racine, nom) = nom_depot(&depot)?;
+            let config = regles::Config::lire(&racine)?;
+            let dette = regles::Dette::lire(&racine)?;
+            let donnees = mesures::charger(&conn)?;
+            let verdict = regles::verifier(&donnees, &nom, &racine, &config, &dette)?;
+            let branche = git(&racine, &["branch", "--show-current"]).unwrap_or_else(|| "HEAD".into());
+            let texte = revue::revue(&donnees, &nom, &racine, &depuis, &config, &dette, &verdict, &branche)?;
+            ecrire(&texte, sortie.as_deref())?;
+            if !verdict.infractions.is_empty() {
+                bail!("{} infraction(s) aux règles d'architecture", verdict.infractions.len());
+            }
+        }
+        Commande::Rapport { depots, sortie, documentation } => {
+            let mut racines = BTreeMap::new();
+            for d in &depots {
+                assurer_releve(&conn, &cli.base, d)?;
+                let (r, nom) = nom_depot(d)?;
+                racines.insert(nom, r);
+            }
+            let donnees = mesures::charger(&conn)?;
+            rapport::rapport(&donnees, &racines, &sortie, documentation.as_deref())?;
         }
     }
     Ok(())
