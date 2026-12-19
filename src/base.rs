@@ -62,6 +62,19 @@ CREATE TABLE IF NOT EXISTS ensembles (
     releve INTEGER, planification VARCHAR, ensemble VARCHAR, chaine INTEGER, rang INTEGER,
     apres VARCHAR, avant VARCHAR, fichier VARCHAR, ligne INTEGER
 );
+-- Archéologie git : par fichier Rust, commits, lignes ajoutées et retirées, dates.
+CREATE TABLE IF NOT EXISTS git_fichiers (
+    releve INTEGER, fichier VARCHAR, commits INTEGER, ajouts BIGINT, retraits BIGINT,
+    premier VARCHAR, dernier VARCHAR
+);
+-- Paires de fichiers modifiés par les mêmes commits.
+CREATE TABLE IF NOT EXISTS git_paires (releve INTEGER, a VARCHAR, b VARCHAR, ensemble INTEGER);
+CREATE OR REPLACE VIEW v_git_fichiers AS
+    SELECT r.depot, t.* FROM git_fichiers t
+    JOIN (SELECT max(id) AS id, depot FROM releves WHERE outil = 'archeologie' GROUP BY depot) r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_git_paires AS
+    SELECT r.depot, t.* FROM git_paires t
+    JOIN (SELECT max(id) AS id, depot FROM releves WHERE outil = 'archeologie' GROUP BY depot) r ON t.releve = r.id;
 CREATE OR REPLACE VIEW releves_courants AS
     SELECT max(id) AS id, depot FROM releves WHERE outil = 'graphe' GROUP BY depot;
 CREATE OR REPLACE VIEW v_fonctions AS
@@ -175,6 +188,33 @@ pub fn ecrire_graphe(conn: &Connection, releve: i64, index: &IndexDepot, ecs: &E
     }
     a.flush()?;
     Ok(())
+}
+
+/// Écrit l'archéologie git d'un relevé.
+pub fn ecrire_archeologie(conn: &Connection, releve: i64, h: &crate::archeologie::Historique) -> Result<()> {
+    let mut a = conn.appender("git_fichiers")?;
+    for f in &h.fichiers {
+        a.append_row(params![releve, f.fichier, f.commits, f.ajouts, f.retraits, f.premier, f.dernier])?;
+    }
+    a.flush()?;
+    let mut a = conn.appender("git_paires")?;
+    for p in &h.paires {
+        a.append_row(params![releve, p.a, p.b, p.ensemble])?;
+    }
+    a.flush()?;
+    Ok(())
+}
+
+/// Révision et état du dernier relevé du graphe d'un dépôt.
+pub fn dernier_releve(conn: &Connection, depot: &str) -> Result<Option<(Option<String>, bool)>> {
+    let mut stmt = conn.prepare(
+        "SELECT revision, coalesce(modifie, false) FROM releves WHERE depot = ? AND outil = 'graphe' ORDER BY id DESC LIMIT 1",
+    )?;
+    let mut rows = stmt.query(params![depot])?;
+    Ok(match rows.next()? {
+        Some(r) => Some((r.get(0)?, r.get(1)?)),
+        None => None,
+    })
 }
 
 fn valeur(v: Value) -> String {
