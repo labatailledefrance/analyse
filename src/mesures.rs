@@ -620,6 +620,17 @@ pub fn chercher_motifs(racine: &Path, motifs: &[Motif]) -> Result<Vec<Occurrence
     Ok(res)
 }
 
+/// Essais d'un dépôt : les fonctions `#[test]`, des modules de `src/` comme de `tests/` et
+/// `benches/` (un dépôt qui ne range ses essais que dans ses modules en a aussi).
+pub fn essais(racine: &Path) -> usize {
+    ["src", "tests", "benches"]
+        .iter()
+        .flat_map(|d| fichiers(racine, d))
+        .filter_map(|f| std::fs::read_to_string(racine.join(f)).ok())
+        .map(|t| t.lines().filter(|l| l.trim_start().starts_with("#[test]")).count())
+        .sum()
+}
+
 /// Fichiers Rust de `src/` plus longs que `seuil` lignes.
 pub fn fichiers_longs(racine: &Path, seuil: usize) -> Vec<(String, usize)> {
     let mut v: Vec<(String, usize)> = fichiers(racine, "src")
@@ -674,6 +685,20 @@ pub fn sans_appelant<'a>(d: &'a Donnees, depot: &str) -> Vec<&'a Fonction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn essais_des_modules_et_de_tests() {
+        let d = std::env::temp_dir().join(format!("analyse-essais-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::create_dir_all(d.join("tests")).unwrap();
+        let module =
+            "fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {}\n    #[test]\n    fn b() {}\n}\n";
+        std::fs::write(d.join("src/lib.rs"), module).unwrap();
+        std::fs::write(d.join("tests/x.rs"), "#[test]\nfn c() {}\n// #[test] en commentaire\n").unwrap();
+        assert_eq!(essais(&d), 3);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn modules() {

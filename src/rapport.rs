@@ -104,6 +104,7 @@ pub fn rapport(
             srcs.len().to_string(),
             lignes_src.to_string(),
             lignes_tests.to_string(),
+            mesures::essais(racine).to_string(),
             nb_fonctions.to_string(),
             nb_systemes.to_string(),
             hist.commits.to_string(),
@@ -192,7 +193,7 @@ pub fn rapport(
     csv(
         sortie,
         "taille",
-        &["depot", "fichiers", "lignes_src", "lignes_tests", "fonctions", "systemes", "commits"],
+        &["depot", "fichiers", "lignes_src", "lignes_tests", "essais", "fonctions", "systemes", "commits"],
         &taille,
     )?;
     csv(sortie, "fichiers", &["depot", "fichier", "lignes", "commits", "fonction_max"], &fichiers)?;
