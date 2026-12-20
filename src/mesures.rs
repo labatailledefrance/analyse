@@ -279,7 +279,8 @@ pub struct Ecriture {
     /// Chemin sans la crate (`zombies::Zombies`).
     pub donnee: String,
     pub proprietaire: String,
-    /// Module étranger → systèmes qui écrivent.
+    /// Module étranger → systèmes qui écrivent, par leur chemin complet (deux systèmes de
+    /// modules différents peuvent porter le même nom).
     pub etrangers: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -300,8 +301,12 @@ pub fn ecritures_hors_domaine(d: &Donnees, depot: &str) -> Vec<Ecriture> {
         {
             continue;
         }
-        let nom = a.systeme.rsplit("::").next().unwrap_or(&a.systeme).to_string();
-        par_donnee.entry(a.donnee.as_str()).or_default().entry(module_de(&a.systeme)).or_default().insert(nom);
+        par_donnee
+            .entry(a.donnee.as_str())
+            .or_default()
+            .entry(module_de(&a.systeme))
+            .or_default()
+            .insert(a.systeme.clone());
     }
     let mut res = Vec::new();
     for (donnee, ecrivains) in par_donnee {

@@ -187,11 +187,8 @@ fn cycle_couvert(c: &[String], dette: &[Vec<String>]) -> bool {
     dette.iter().any(|d| c.iter().all(|m| d.contains(m)))
 }
 
-pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette: &Dette) -> Result<Verdict> {
-    let s = &config.regles;
-    let mut v = Verdict::default();
-    let krate = depot.replace('-', "_");
-
+/// Fonctions et fichiers longs : un nouveau au-delà du seuil, ou un de la dette qui grandit.
+fn verifier_tailles(d: &Donnees, depot: &str, racine: &Path, s: &Seuils, dette: &Dette, v: &mut Verdict) {
     // Fonctions longues : une nouvelle au-delà du seuil, ou une de la dette qui grandit.
     for f in mesures::fonctions_longues(d, depot, s.fonction_max) {
         let cle = f.court().to_string();
@@ -248,15 +245,17 @@ pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette:
             _ => {}
         }
     }
+}
 
-    // Données écrites hors de leur domaine.
+/// Données écrites hors de leur domaine.
+fn verifier_ecritures(d: &Donnees, depot: &str, dette: &Dette, v: &mut Verdict) {
     for e in mesures::ecritures_hors_domaine(d, depot) {
         for (cle, (module, systemes)) in e.cles().into_iter().zip(e.etrangers.iter()) {
             v.actuelle.ecritures.push(cle.clone());
             if dette.ecritures.contains(&cle) {
                 v.retrecie.ecritures.push(cle);
             } else {
-                let systemes: Vec<&str> = systemes.iter().map(String::as_str).collect();
+                let systemes: Vec<&str> = systemes.iter().map(|s| s.rsplit("::").next().unwrap_or(s)).collect();
                 v.infractions.push(Infraction {
                     regle: "ecriture-hors-domaine",
                     message: format!(
@@ -275,6 +274,15 @@ pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette:
             v.resorbees.push(format!("écriture {cle}"));
         }
     }
+}
+
+pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette: &Dette) -> Result<Verdict> {
+    let s = &config.regles;
+    let mut v = Verdict::default();
+    let krate = depot.replace('-', "_");
+
+    verifier_tailles(d, depot, racine, s, dette, &mut v);
+    verifier_ecritures(d, depot, dette, &mut v);
 
     // Cycles entre modules.
     let graphe = mesures::graphe_modules(d, &krate);
