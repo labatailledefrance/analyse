@@ -168,7 +168,9 @@ pub type Noeud = (String, String);
 
 /// Graphe des modules d'une crate : appels directs (appel, référence, implémentation) du code
 /// de la crate vers les fonctions relevées, entre modules différents, pondérés par leur nombre.
-/// Le liage par `add_plugins` et `add_systems` n'est pas une dépendance de domaine.
+/// Le liage par `add_plugins` et `add_systems` n'est pas une dépendance de domaine. Une
+/// implémentation dépend de son trait, pas l'inverse : le lien d'une méthode de trait vers
+/// une implémentation compte du module de l'implémentation vers celui du trait.
 pub fn graphe_modules(d: &Donnees, krate: &str) -> BTreeMap<(Noeud, Noeud), u32> {
     let fonctions: HashMap<&str, &Fonction> = d.fonctions.iter().map(|f| (f.chemin.as_str(), f)).collect();
     let mut g: BTreeMap<(Noeud, Noeud), u32> = BTreeMap::new();
@@ -182,8 +184,11 @@ pub fn graphe_modules(d: &Donnees, krate: &str) -> BTreeMap<(Noeud, Noeud), u32>
         if !fs.du_code() || fd.test || crate_de(&a.appelant) != krate {
             continue;
         }
-        let s = (krate.to_string(), module_de(&a.appelant));
-        let t = (crate_de(&a.appele).to_string(), module_de(&a.appele));
+        let mut s = (krate.to_string(), module_de(&a.appelant));
+        let mut t = (crate_de(&a.appele).to_string(), module_de(&a.appele));
+        if a.genre == "implementation" {
+            std::mem::swap(&mut s, &mut t);
+        }
         if s != t {
             *g.entry((s, t)).or_default() += a.nombre.max(1);
         }
@@ -698,6 +703,40 @@ mod tests {
         std::fs::write(d.join("tests/x.rs"), "#[test]\nfn c() {}\n// #[test] en commentaire\n").unwrap();
         assert_eq!(essais(&d), 3);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn implementation_vers_le_trait() {
+        let f = |chemin: &str| Fonction {
+            depot: "d".into(),
+            chemin: chemin.into(),
+            cible: String::new(),
+            fichier: "src/x.rs".into(),
+            debut: 1,
+            fin: 2,
+            lignes: 2,
+            test: false,
+        };
+        let a = |appelant: &str, appele: &str, genre: &str| Appel {
+            depot: "d".into(),
+            appelant: appelant.into(),
+            appele: appele.into(),
+            genre: genre.into(),
+            nombre: 1,
+        };
+        // `codec` définit un trait que `protocol` implémente, et `protocol` appelle `codec`.
+        let d = Donnees {
+            fonctions: vec![f("k::codec::Codec::lire"), f("k::protocol::<X as Codec>::lire"), f("k::protocol::decode")],
+            appels: vec![
+                a("k::codec::Codec::lire", "k::protocol::<X as Codec>::lire", "implementation"),
+                a("k::protocol::decode", "k::codec::Codec::lire", "appel"),
+            ],
+            ..Default::default()
+        };
+        let g = graphe_modules(&d, "k");
+        let n = |m: &str| ("k".to_string(), m.to_string());
+        assert_eq!(g.keys().cloned().collect::<Vec<_>>(), [(n("protocol"), n("codec"))]);
+        assert!(cycles(&g, "k", &[]).is_empty(), "pas de cycle : l'implémentation dépend du trait");
     }
 
     #[test]
