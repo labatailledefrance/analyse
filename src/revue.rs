@@ -37,6 +37,63 @@ fn touchees<'a>(d: &'a Donnees, depot: &str, fichier: &str, plages: &[(usize, us
     v
 }
 
+/// Modules touchés pris dans un cycle.
+fn section_cycles(
+    t: &mut String,
+    d: &Donnees,
+    krate: &str,
+    transversaux: &[String],
+    rs: &BTreeMap<&String, &Vec<(usize, usize)>>,
+) {
+    let graphe = mesures::graphe_modules(d, krate);
+    let cycles = mesures::cycles(&graphe, krate, transversaux);
+    let modules: BTreeSet<String> =
+        rs.keys().filter(|f| f.starts_with("src/")).map(|f| mesures::module_du_fichier(f)).collect();
+    let mut en_cycle = Vec::new();
+    for c in &cycles {
+        let touches: Vec<&String> = c.iter().filter(|m| modules.contains(*m)).collect();
+        if !touches.is_empty() {
+            en_cycle.push(format!(
+                "- cycle de {} modules ({}) : touchés ici : **{}**",
+                c.len(),
+                c.join(", "),
+                touches.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    if !en_cycle.is_empty() {
+        let _ = writeln!(t, "## Modules touchés pris dans un cycle\n\n{}\n", en_cycle.join("\n"));
+    }
+}
+
+/// Données d'autres domaines écrites par les systèmes touchés.
+fn section_ecritures(t: &mut String, d: &Donnees, depot: &str, fonctions_touchees: &[&Fonction]) {
+    let ecritures = mesures::ecritures_hors_domaine(d, depot);
+    let mut lignes_ecr = Vec::new();
+    for e in &ecritures {
+        for (m, systemes) in &e.etrangers {
+            // Par chemin complet : `main::lancer` n'est pas le système `frappes::lancer`.
+            let touches: Vec<&str> = systemes
+                .iter()
+                .filter(|s| fonctions_touchees.iter().any(|f| f.chemin == **s))
+                .map(|s| s.rsplit("::").next().unwrap_or(s))
+                .collect();
+            if !touches.is_empty() {
+                lignes_ecr.push(format!(
+                    "- `{}` (domaine {}) écrite par {m} : {}",
+                    e.donnee,
+                    e.proprietaire,
+                    touches.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+    }
+    if !lignes_ecr.is_empty() {
+        let _ =
+            writeln!(t, "## Données d'autres domaines écrites par les systèmes touchés\n\n{}\n", lignes_ecr.join("\n"));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn revue(
     d: &Donnees,
@@ -130,50 +187,8 @@ pub fn revue(
         let _ = writeln!(t);
     }
 
-    // Modules touchés pris dans un cycle.
-    let graphe = mesures::graphe_modules(d, &krate);
-    let cycles = mesures::cycles(&graphe, &krate, &s.transversaux);
-    let modules: BTreeSet<String> =
-        rs.keys().filter(|f| f.starts_with("src/")).map(|f| mesures::module_du_fichier(f)).collect();
-    let mut en_cycle = Vec::new();
-    for c in &cycles {
-        let touches: Vec<&String> = c.iter().filter(|m| modules.contains(*m)).collect();
-        if !touches.is_empty() {
-            en_cycle.push(format!(
-                "- cycle de {} modules ({}) : touchés ici : **{}**",
-                c.len(),
-                c.join(", "),
-                touches.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")
-            ));
-        }
-    }
-    if !en_cycle.is_empty() {
-        let _ = writeln!(t, "## Modules touchés pris dans un cycle\n\n{}\n", en_cycle.join("\n"));
-    }
-
-    // Écritures hors domaine par les systèmes touchés.
-    let ecritures = mesures::ecritures_hors_domaine(d, depot);
-    let mut lignes_ecr = Vec::new();
-    for e in &ecritures {
-        for (m, systemes) in &e.etrangers {
-            let touches: Vec<&String> = systemes
-                .iter()
-                .filter(|nom| fonctions_touchees.iter().any(|f| f.chemin.ends_with(&format!("::{nom}"))))
-                .collect();
-            if !touches.is_empty() {
-                lignes_ecr.push(format!(
-                    "- `{}` (domaine {}) écrite par {m} : {}",
-                    e.donnee,
-                    e.proprietaire,
-                    touches.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")
-                ));
-            }
-        }
-    }
-    if !lignes_ecr.is_empty() {
-        let _ =
-            writeln!(t, "## Données d'autres domaines écrites par les systèmes touchés\n\n{}\n", lignes_ecr.join("\n"));
-    }
+    section_cycles(&mut t, d, &krate, &s.transversaux, &rs);
+    section_ecritures(&mut t, d, depot, &fonctions_touchees);
 
     // Doublons des fonctions touchées (seuil plus bas : ce qui ressemble mérite un regard).
     let mut sources = Sources::new(BTreeMap::from([(depot.to_string(), racine.to_path_buf())]));

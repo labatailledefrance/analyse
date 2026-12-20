@@ -1,0 +1,13 @@
+# Règles d'architecture de l'outil lui-même, vérifiées par `analyse regles` en CI et avant chaque
+# PR (`analyse revue`). Les infractions présentes à l'arrivée d'une règle iraient dans
+# analyse-dette.toml, qui ne peut que rétrécir ; il n'y en a aucune.
+
+[regles]
+# Lignes au plus d'une fonction (hors tests) et d'un fichier de src/.
+fonction_max = 150
+fichier_max = 2000
+# Hors du calcul des cycles : la racine du binaire, qui compose les commandes.
+transversaux = ["main", "racine"]
+# Deux fonctions d'au moins 15 lignes, semblables à 80 % : un doublon.
+doublon_min = 0.8
+doublon_lignes = 15

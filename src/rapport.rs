@@ -173,15 +173,7 @@ pub fn rapport(
         }) {
             couples.push(vec![depot.clone(), p.a.clone(), p.b.clone(), p.ensemble.to_string()]);
         }
-        // Graphe des modules, sans la racine ni les modules transversaux.
-        let texte = dot(d, &krate, &s.transversaux, 1);
-        let p = sortie.join(format!("modules-{depot}.dot"));
-        std::fs::write(&p, &texte).with_context(|| p.display().to_string())?;
-        let svg = sortie.join(format!("modules-{depot}.svg"));
-        match Command::new("dot").arg("-Tsvg").arg(&p).arg("-o").arg(&svg).status() {
-            Ok(st) if st.success() => eprintln!("écrit : {}", svg.display()),
-            _ => eprintln!("Graphviz (dot) absent : {} seulement", p.display()),
-        }
+        graphe_des_modules(d, &krate, &s.transversaux, sortie, depot)?;
     }
     let doublons: Vec<Vec<String>> = mesures::doublons(d, &mut sources, 12, 0.6, None)
         .iter()
@@ -217,41 +209,60 @@ pub fn rapport(
     csv(sortie, "sans_appelant", &["depot", "fonction", "fichier", "ligne", "lignes"], &morts)?;
     csv(sortie, "couples", &["depot", "a", "b", "commits"], &couples)?;
 
-    // Décisions de la documentation citées dans le code.
     if let Some(doc) = documentation {
-        let probl = std::fs::read_to_string(doc.join("OPEN-PROBLEMS.md")).context("OPEN-PROBLEMS.md")?;
-        let titre = Regex::new(r"(?m)^### ([A-H]-\d{2}) — (.+)$")?;
-        let statut = Regex::new(r"\*\*Statut\*\*\s*:\s*([^.\n]+)")?;
-        let ident = Regex::new(r"\b([A-H]-\d{2})\b")?;
-        let mut citations: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-        for (depot, racine) in depots {
-            for f in mesures::fichiers(racine, "src") {
-                let t = std::fs::read_to_string(racine.join(&f)).unwrap_or_default();
-                for c in ident.captures_iter(&t) {
-                    *citations
-                        .entry(c[1].to_string())
-                        .or_default()
-                        .entry(format!("{depot}:{}", mesures::module_du_fichier(&f)))
-                        .or_default() += 1;
-                }
+        decisions(depots, doc, sortie)?;
+    }
+    Ok(())
+}
+
+/// Graphe des modules d'un dépôt, sans la racine ni les modules transversaux : DOT, et SVG si
+/// Graphviz est là.
+fn graphe_des_modules(d: &Donnees, krate: &str, transversaux: &[String], sortie: &Path, depot: &str) -> Result<()> {
+    let texte = dot(d, krate, transversaux, 1);
+    let p = sortie.join(format!("modules-{depot}.dot"));
+    std::fs::write(&p, &texte).with_context(|| p.display().to_string())?;
+    let svg = sortie.join(format!("modules-{depot}.svg"));
+    match Command::new("dot").arg("-Tsvg").arg(&p).arg("-o").arg(&svg).status() {
+        Ok(st) if st.success() => eprintln!("écrit : {}", svg.display()),
+        _ => eprintln!("Graphviz (dot) absent : {} seulement", p.display()),
+    }
+    Ok(())
+}
+
+/// Décisions de la documentation (`OPEN-PROBLEMS.md`) et leurs citations dans le code des dépôts.
+fn decisions(depots: &BTreeMap<String, PathBuf>, doc: &Path, sortie: &Path) -> Result<()> {
+    let probl = std::fs::read_to_string(doc.join("OPEN-PROBLEMS.md")).context("OPEN-PROBLEMS.md")?;
+    let titre = Regex::new(r"(?m)^### ([A-H]-\d{2}) — (.+)$")?;
+    let statut = Regex::new(r"\*\*Statut\*\*\s*:\s*([^.\n]+)")?;
+    let ident = Regex::new(r"\b([A-H]-\d{2})\b")?;
+    let mut citations: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for (depot, racine) in depots {
+        for f in mesures::fichiers(racine, "src") {
+            let t = std::fs::read_to_string(racine.join(&f)).unwrap_or_default();
+            for c in ident.captures_iter(&t) {
+                *citations
+                    .entry(c[1].to_string())
+                    .or_default()
+                    .entry(format!("{depot}:{}", mesures::module_du_fichier(&f)))
+                    .or_default() += 1;
             }
         }
-        let mut lignes = Vec::new();
-        let positions: Vec<_> = titre.captures_iter(&probl).collect();
-        for (i, c) in positions.iter().enumerate() {
-            let debut = c.get(0).map(|m| m.end()).unwrap_or(0);
-            let fin = positions.get(i + 1).and_then(|n| n.get(0)).map(|m| m.start()).unwrap_or(probl.len());
-            let st = statut.captures(&probl[debut..fin]).map(|s| s[1].trim().to_string()).unwrap_or_default();
-            let cit = citations.get(&c[1]);
-            lignes.push(vec![
-                c[1].to_string(),
-                c[2].to_string(),
-                st,
-                cit.map(|m| m.values().sum::<usize>()).unwrap_or(0).to_string(),
-                cit.map(|m| m.keys().cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default(),
-            ]);
-        }
-        csv(sortie, "decisions", &["id", "titre", "statut", "citations", "modules"], &lignes)?;
     }
+    let mut lignes = Vec::new();
+    let positions: Vec<_> = titre.captures_iter(&probl).collect();
+    for (i, c) in positions.iter().enumerate() {
+        let debut = c.get(0).map(|m| m.end()).unwrap_or(0);
+        let fin = positions.get(i + 1).and_then(|n| n.get(0)).map(|m| m.start()).unwrap_or(probl.len());
+        let st = statut.captures(&probl[debut..fin]).map(|s| s[1].trim().to_string()).unwrap_or_default();
+        let cit = citations.get(&c[1]);
+        lignes.push(vec![
+            c[1].to_string(),
+            c[2].to_string(),
+            st,
+            cit.map(|m| m.values().sum::<usize>()).unwrap_or(0).to_string(),
+            cit.map(|m| m.keys().cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default(),
+        ]);
+    }
+    csv(sortie, "decisions", &["id", "titre", "statut", "citations", "modules"], &lignes)?;
     Ok(())
 }
