@@ -139,34 +139,51 @@ fn chaine(depot: &Path) -> Option<String> {
     })
 }
 
+/// Un outil de la chaîne du dépôt, ou celui du `PATH` sans chaîne épinglée.
+fn outil(depot: &Path, nom: &str) -> Command {
+    let Some(c) = chaine(depot) else { return Command::new(nom) };
+    let mut commande = Command::new("rustup");
+    commande.args(["run", &c, nom]);
+    commande
+}
+
+/// Refuse d'indexer un dépôt dont `Cargo.lock` ne suit pas `Cargo.toml` : rust-analyzer n'y résoudrait pas les
+/// dépendances, et les liens qui passent par elles (systèmes et accès de Bevy) manqueraient sans un mot. Les règles
+/// verraient alors de la dette « résorbée » qui ne l'est pas.
+pub fn verifier_verrou(depot: &Path) -> Result<()> {
+    if !depot.join("Cargo.toml").exists() {
+        return Ok(());
+    }
+    let sortie = outil(depot, "cargo")
+        .args(["metadata", "--locked", "--format-version", "1", "--manifest-path"])
+        .arg(depot.join("Cargo.toml"))
+        .output()
+        .context("lancement de cargo metadata")?;
+    if !sortie.status.success() {
+        eprintln!("{}", String::from_utf8_lossy(&sortie.stderr));
+        bail!("{} : dépendances illisibles ; si Cargo.lock est en retard, `cargo update -p <crate>`", depot.display());
+    }
+    Ok(())
+}
+
 /// Produit l'index SCIP du dépôt avec le rust-analyzer de sa chaîne (installé au besoin).
 pub fn produire_scip(depot: &Path, sortie: &Path) -> Result<()> {
-    let mut commande = match chaine(depot) {
-        Some(c) => {
-            let present = Command::new("rustup")
-                .args(["run", &c, "rust-analyzer", "--version"])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if !present {
-                eprintln!("rust-analyzer absent de la chaîne {c} : installation");
-                let ok = Command::new("rustup")
-                    .args(["component", "add", "rust-analyzer", "--toolchain", &c])
-                    .status()
-                    .context("rustup")?;
-                if !ok.success() {
-                    bail!("rustup component add rust-analyzer --toolchain {c} a échoué");
-                }
+    if let Some(c) = chaine(depot) {
+        let present = outil(depot, "rust-analyzer").arg("--version").output().is_ok_and(|o| o.status.success());
+        if !present {
+            eprintln!("rust-analyzer absent de la chaîne {c} : installation");
+            let ok = Command::new("rustup")
+                .args(["component", "add", "rust-analyzer", "--toolchain", &c])
+                .status()
+                .context("rustup")?;
+            if !ok.success() {
+                bail!("rustup component add rust-analyzer --toolchain {c} a échoué");
             }
-            let mut cmd = Command::new("rustup");
-            cmd.args(["run", &c, "rust-analyzer"]);
-            cmd
         }
-        None => Command::new("rust-analyzer"),
-    };
+    }
     // Journal de rust-analyzer montré seulement en cas d'échec : il signale en erreur des
     // définitions issues de macros, sans conséquence sur l'index.
-    let sortie_ra = commande
+    let sortie_ra = outil(depot, "rust-analyzer")
         .arg("-q")
         .arg("scip")
         .arg(depot)
@@ -536,6 +553,29 @@ impl IndexDepot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un dépôt sans dépendance, dont le verrou connaît la version `verrou`.
+    fn depot(nom: &str, verrou: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("analyse-{}-{nom}", std::process::id()));
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/lib.rs"), "").unwrap();
+        let paquet = "[package]\nname = \"essai\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
+        std::fs::write(d.join("Cargo.toml"), paquet).unwrap();
+        let verrou = format!("version = 4\n\n[[package]]\nname = \"essai\"\nversion = \"{verrou}\"\n");
+        std::fs::write(d.join("Cargo.lock"), verrou).unwrap();
+        d
+    }
+
+    #[test]
+    fn verrou_en_retard_refuse() {
+        let (juste, retard) = (depot("juste", "1.0.0"), depot("retard", "0.9.0"));
+        assert!(verifier_verrou(&juste).is_ok());
+        assert!(verifier_verrou(&retard).is_err());
+        assert!(verifier_verrou(&juste.join("src")).is_ok(), "un dossier sans Cargo.toml n'a rien à vérifier");
+        for d in [juste, retard] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
 
     #[test]
     fn cibles() {
