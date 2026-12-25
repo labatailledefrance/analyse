@@ -90,7 +90,9 @@ Chaque passage d'un outil sur un dépôt est un **relevé** (dépôt, commit, br
 cargo build --release
 ```
 
-La chaîne est fixée par `rust-toolchain.toml`. DuckDB est compilé avec le binaire, ce qui demande un compilateur C++. L'indexation lance le rust-analyzer de la chaîne de chaque dépôt (`rust-toolchain.toml`) par `rustup`, et installe ce composant s'il manque.
+Ou, sans compiler, le binaire Linux x86_64 que la CI garde trente jours : `gh run download <run> -R labatailledefrance/analyse -n analyse-linux-x86_64`.
+
+La chaîne est fixée par `rust-toolchain.toml`. DuckDB est compilé avec le binaire, ce qui demande un compilateur C++. L'indexation lance le rust-analyzer de la chaîne de chaque dépôt (`rust-toolchain.toml`) par `rustup`, et installe ce composant s'il manque ; un dépôt dont `Cargo.lock` ne suit pas `Cargo.toml` est refusé, son graphe serait incomplet.
 
 ## Licence
 

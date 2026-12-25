@@ -177,6 +177,7 @@ fn indexer(conn: &duckdb::Connection, base: &Path, depot: &Path) -> Result<()> {
         branche: git(&depot, &["branch", "--show-current"]),
         modifie: git(&depot, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()),
     };
+    index::verifier_verrou(&depot)?;
     let dossier = base.parent().unwrap_or(Path::new(".")).join("scip");
     std::fs::create_dir_all(&dossier)?;
     let scip = dossier.join(format!("{nom}.scip"));

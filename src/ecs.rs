@@ -12,7 +12,7 @@
 //! - **accès** : les paramètres de chaque système (`Query`, `Res`, `ResMut`,
 //!   `MessageReader`, `MessageWriter`, `Commands`…), avec la donnée touchée et le mode.
 //!   Les types sont résolus par l'index de rust-analyzer ; un `SystemParam` dérivé est
-//!   déplié champ par champ.
+//!   déplié champ par champ, un alias (`type AuSol = Query<…>`) par le type qu'il nomme.
 
 use std::collections::{HashMap, HashSet};
 
@@ -110,6 +110,8 @@ struct Fichier {
     appels: Vec<AppelPlanif>,
     fonctions: Vec<((u32, u32), syn::Signature)>,
     structs: Vec<((u32, u32), Vec<Type>)>,
+    /// Alias de type : `type Lue = (…)`.
+    alias: Vec<((u32, u32), Type)>,
 }
 
 struct Visiteur<'a> {
@@ -204,6 +206,10 @@ impl<'ast> Visit<'ast> for Visiteur<'_> {
         syn::visit::visit_item_struct(self, s);
     }
 
+    fn visit_item_type(&mut self, t: &'ast syn::ItemType) {
+        self.sortie.alias.push((position(t.ident.span()), (*t.ty).clone()));
+    }
+
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         let methode = m.method.to_string();
         let args: Vec<&Expr> = m.args.iter().collect();
@@ -258,13 +264,15 @@ struct Classeur<'a> {
     fichiers: &'a [Option<Fichier>],
     /// Types dérivant `SystemParam` : chemin → (document, position du nom).
     params: &'a HashMap<String, (usize, (u32, u32))>,
+    /// Alias de type du dépôt : chemin → (document, type nommé).
+    alias: &'a HashMap<String, (usize, &'a Type)>,
     document: usize,
     systeme: String,
     parametre: String,
     sortie: Vec<Acces>,
 }
 
-impl Classeur<'_> {
+impl<'a> Classeur<'a> {
     fn source(&self) -> &str {
         &self.index.documents[self.document].texte
     }
@@ -353,7 +361,11 @@ impl Classeur<'_> {
                         self.noter(d, "entree", "entree", optionnel)
                     }
                     ("Gizmos", _) => self.noter("Gizmos".into(), "rendu", "ecriture", optionnel),
-                    _ => self.param_derive(t, optionnel, profondeur),
+                    _ => {
+                        if !self.deplier(t, |c, nomme| c.param(nomme, optionnel, profondeur)) {
+                            self.param_derive(t, optionnel, profondeur);
+                        }
+                    }
                 }
             }
             _ => {
@@ -361,6 +373,21 @@ impl Classeur<'_> {
                 self.noter(d, "autre", "autre", optionnel);
             }
         }
+    }
+
+    /// Type que nomme l'alias `t`, et le document où il est écrit.
+    fn alias(&self, t: &Type) -> Option<(usize, &'a Type)> {
+        let chemin = self.donnee(t);
+        self.alias.get(chemin.split('<').next().unwrap_or(&chemin)).copied()
+    }
+
+    /// Classe par `classer` ce que nomme l'alias `t`, là où il est écrit ; faux si `t` n'en est pas un.
+    fn deplier(&mut self, t: &Type, classer: impl FnOnce(&mut Self, &'a Type)) -> bool {
+        let Some((document, nomme)) = self.alias(t) else { return false };
+        let ancien = std::mem::replace(&mut self.document, document);
+        classer(self, nomme);
+        self.document = ancien;
+        true
     }
 
     /// `SystemParam` dérivé : ses champs, dans le document qui le définit.
@@ -405,7 +432,11 @@ impl Classeur<'_> {
                     ("Entity" | "NameOrEntity", _) => {}
                     ("EntityRef", _) => self.noter("*".into(), "composant", "lecture", optionnel),
                     ("EntityMut", _) => self.noter("*".into(), "composant", "ecriture", optionnel),
-                    _ => self.noter(self.donnee(d), "composant", "autre", optionnel),
+                    _ => {
+                        if !self.deplier(d, |c, nomme| c.donnees(nomme, optionnel)) {
+                            self.noter(self.donnee(d), "composant", "autre", optionnel);
+                        }
+                    }
                 }
             }
             _ => {
@@ -430,7 +461,9 @@ impl Classeur<'_> {
                         self.noter(self.donnee(x), "composant", "change", false)
                     }
                     ("Or", Some(x)) => self.filtres(x),
-                    _ => {}
+                    _ => {
+                        self.deplier(f, |c, nomme| c.filtres(nomme));
+                    }
                 }
             }
             _ => {}
@@ -458,6 +491,13 @@ pub fn extraire(index: &IndexDepot) -> Ecs {
         .iter()
         .filter(|t| t.derives.iter().any(|d| d == "SystemParam"))
         .map(|t| (t.chemin.clone(), (t.document, t.position)))
+        .collect();
+
+    let alias: HashMap<String, (usize, &Type)> = fichiers
+        .iter()
+        .enumerate()
+        .flat_map(|(i, f)| f.iter().flat_map(move |f| f.alias.iter().map(move |(p, t)| (i, *p, t))))
+        .filter_map(|(i, (l, c), t)| Some((index.chemin(index.symbole_a(i, l, c)?, i)?, (i, t))))
         .collect();
 
     let mut classes = HashSet::new();
@@ -533,6 +573,7 @@ pub fn extraire(index: &IndexDepot) -> Ecs {
                     index,
                     fichiers: &fichiers,
                     params: &params,
+                    alias: &alias,
                     document: doc,
                     systeme: nom.clone(),
                     parametre: String::new(),
@@ -554,6 +595,7 @@ pub fn extraire(index: &IndexDepot) -> Ecs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::{Document, Occurrence};
 
     #[test]
     fn planification() {
@@ -585,5 +627,52 @@ fn a(q: Query<&mut T>) {}
         assert_eq!(o.planification, "observateur");
         let c = &f.appels.iter().find(|a| a.methode == "configure_sets").unwrap();
         assert_eq!(c.entrees[1].rang, Some(1));
+    }
+
+    /// Document dont chaque mot de `noms` a une occurrence ; ceux de `definis` y sont définis.
+    fn document(fichier: &str, texte: &str, noms: &[&str], definis: &[&str]) -> Document {
+        let lignes: Vec<String> = texte.lines().map(str::to_string).collect();
+        let mut occurrences = Vec::new();
+        for (l, ligne) in lignes.iter().enumerate() {
+            for nom in noms {
+                for (c, _) in ligne.match_indices(nom) {
+                    let entier = |x: Option<char>| x.is_none_or(|x| !x.is_alphanumeric());
+                    if !entier(ligne[..c].chars().next_back()) || !entier(ligne[c + nom.len()..].chars().next()) {
+                        continue;
+                    }
+                    let suffixe = if nom.starts_with(char::is_lowercase) { "()." } else { "#" };
+                    let definition = definis.contains(nom) && !ligne.contains("add_systems");
+                    occurrences.push(Occurrence {
+                        ligne: l as u32,
+                        debut: c as u32,
+                        fin: (c + nom.len()) as u32,
+                        symbole: format!("rust-analyzer cargo jeu 0.1.0 {nom}{suffixe}"),
+                        definition: definition && ligne.contains(&format!(" {nom}")),
+                        englobe: None,
+                    });
+                }
+            }
+        }
+        Document { fichier: fichier.into(), cible: None, texte: texte.into(), lignes, occurrences }
+    }
+
+    /// Un alias, même écrit dans un autre fichier, ne cache ni les lectures ni les écritures d'un système.
+    #[test]
+    fn alias_deplies() {
+        let types = "pub type Lue = (&'static Vie, &'static mut Feu);\npub type Changees = Changed<Vie>;\n\
+                     pub type AuSol<'w, 's> = Query<'w, 's, Lue, Changees>;\n";
+        let systemes = "fn build(app: &mut App) {\n    app.add_systems(Update, (tirer, viser));\n}\n\
+                        fn tirer(q: AuSol) {}\nfn viser(q: Query<Lue, Without<Mort>>) {}\n";
+        let noms = ["Vie", "Feu", "Mort", "Lue", "Changees", "AuSol", "build", "tirer", "viser"];
+        let index = IndexDepot::construire(vec![
+            document("src/types.rs", types, &noms, &["Lue", "Changees", "AuSol"]),
+            document("src/lib.rs", systemes, &noms, &["build", "tirer", "viser"]),
+        ]);
+        let ecs = extraire(&index);
+        let acces = |systeme: &str| -> Vec<(&str, &str)> {
+            ecs.acces.iter().filter(|a| a.systeme == systeme).map(|a| (a.donnee.as_str(), a.mode)).collect()
+        };
+        assert_eq!(acces("jeu::tirer"), [("jeu::Vie", "lecture"), ("jeu::Feu", "ecriture"), ("jeu::Vie", "change")]);
+        assert_eq!(acces("jeu::viser"), [("jeu::Vie", "lecture"), ("jeu::Feu", "ecriture"), ("jeu::Mort", "sans")]);
     }
 }
