@@ -1,17 +1,32 @@
-[package]
-name = "analyse"
-version = "0.1.0"
+# Bots de charge à part : l'outil d'analyse, compilé par la CI de chaque dépôt, n'en dépend pas.
+[workspace]
+members = ["bots"]
+
+[workspace.package]
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
-description = "La Bataille de France : outils d'analyse du code (graphe d'appels, graphe ECS), dans une base DuckDB."
 repository = "https://github.com/labatailledefrance/analyse"
 publish = false
 
-# Versions exactes, à leur dernière version publiée.
-[dependencies]
+[workspace.dependencies]
 anyhow = "=1.0.105"
 clap = { version = "=4.6.10", features = ["derive", "env"] }
+
+[package]
+name = "analyse"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "La Bataille de France : outils d'analyse du code (graphe d'appels, graphe ECS), dans une base DuckDB."
+repository.workspace = true
+publish.workspace = true
+
+# Versions exactes, à leur dernière version publiée.
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
 # Base d'analyse : DuckDB embarqué (compilé avec le binaire).
 duckdb = { version = "=1.20001.0", features = ["bundled"] }
 # Positions des nœuds de syn (ligne, colonne) : pour les relier aux occurrences de SCIP.
@@ -28,10 +43,13 @@ toml = "=1.2.3"
 # Motifs interdits des règles (20 Hz en dur…).
 regex = "=1.13.2"
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 dbg_macro = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
