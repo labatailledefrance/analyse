@@ -80,6 +80,32 @@ Une fonction se désigne par son chemin (`beta1_server::zombies::peupler`), la f
 
 Genres de liens : `appel` ; `reference` (fonction passée en valeur) ; `implementation` (méthode de trait vers ses implémentations) ; `plugin` (`add_plugins` vers le `build` du plugin) ; `systeme` (`build` vers les systèmes qu'il enregistre) ; `ordre` (`after`, `before`), qui n'est pas un appel et que les parcours ignorent.
 
+## Bots de charge
+
+`bots/` est un programme à part : des centaines de joueurs sans écran, sur le vrai protocole de [beta1-common](https://github.com/labatailledefrance/beta1-common). Chacun se connecte, regarde un endroit (ou va d'un endroit à l'autre), suit quelques unités, donne des ordres si on le demande, et compte ce qu'il reçoit. À lancer contre un serveur qu'on administre, de préférence sur la même machine : un ingress limite les connexions d'une même adresse.
+
+```
+bots ws://10.42.0.12:7425 --joueurs 1000 --duree 120 --releve releve.csv
+```
+
+Le rapport donne le débit par joueur (moyenne, p50, p95, p99, part des secondes au-delà des 60 ko/s visés), le poids de chaque type de message, la régularité des états, la vitesse du temps, le délai d'un ordre et les liens que le serveur a ralentis. `--releve` écrit chaque seconde de chaque joueur, par type de message, en CSV :
+
+```
+analyse sql "SELECT message, sum(octets) FROM read_csv('releve.csv') WHERE survol GROUP BY 1 ORDER BY 2 DESC"
+```
+
+| Option | Rôle | Défaut |
+|---|---|---|
+| `--joueurs`, `--arrivees` | joueurs, et combien arrivent par seconde | 10, 20 |
+| `--duree`, `--chauffe` | durée de la mesure (s), et attente avant elle | 60, 10 |
+| `--centre X,Y`, `--dispersion` | point regardé (Lambert-93, m), répétable, et rayon autour (m) | vue de départ du serveur, 2000 |
+| `--survol`, `--vitesse` | part des caméras qui se déplacent, et leur vitesse (m/s) | 0,3, 150 |
+| `--suivies` | unités suivies par joueur | 8 |
+| `--ordres` | ordres par minute et par joueur ; **de vraies unités se déplacent** | 0 |
+| `--lents`, `--debit` | joueurs dont le lien ne suit pas, et ce qu'ils lisent (ko/s) | 0, 20 |
+
+Les tiles et les assets, servis à part en HTTP, ne sont pas demandés. Un serveur refuse un autre protocole que le sien : `bots/Cargo.toml` épingle `beta1-common` au tag du serveur mesuré. Au-delà de mille joueurs, relever la limite de fichiers ouverts (`ulimit -n 4096`).
+
 ## Base
 
 Chaque passage d'un outil sur un dépôt est un **relevé** (dépôt, commit, branche, date) ; les relevés s'accumulent. Les vues `v_fonctions`, `v_appels`, `v_types`, `v_systemes`, `v_acces` et `v_ensembles` ne gardent que le dernier relevé de chaque dépôt ; les tables du même nom sans `v_` les gardent tous. La clé commune est le chemin d'une fonction ou d'un type, sans version : les appels du serveur vers `beta1_common` rejoignent les définitions relevées dans `beta1-common`. L'archéologie va dans `git_fichiers` et `git_paires` (vues `v_git_fichiers`, `v_git_paires`).
@@ -87,10 +113,11 @@ Chaque passage d'un outil sur un dépôt est un **relevé** (dépôt, commit, br
 ## Compilation
 
 ```
-cargo build --release
+cargo build --release              # l'outil d'analyse
+cargo build --release -p bots      # les bots de charge
 ```
 
-Ou, sans compiler, le binaire Linux x86_64 que la CI garde trente jours : `gh run download <run> -R labatailledefrance/analyse -n analyse-linux-x86_64`.
+Ou, sans compiler, les binaires Linux x86_64 que la CI garde trente jours : `gh run download <run> -R labatailledefrance/analyse -n analyse-linux-x86_64` (ou `-n bots-linux-x86_64`).
 
 La chaîne est fixée par `rust-toolchain.toml`. DuckDB est compilé avec le binaire, ce qui demande un compilateur C++. L'indexation lance le rust-analyzer de la chaîne de chaque dépôt (`rust-toolchain.toml`) par `rustup`, et installe ce composant s'il manque ; un dépôt dont `Cargo.lock` ne suit pas `Cargo.toml` est refusé, son graphe serait incomplet.
 
