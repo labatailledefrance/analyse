@@ -14,6 +14,8 @@ use anyhow::{Context, Result};
 use duckdb::Connection;
 use regex::Regex;
 
+use crate::complexite::Complexite;
+
 #[derive(Debug, Clone)]
 pub struct Fonction {
     pub depot: String,
@@ -24,6 +26,8 @@ pub struct Fonction {
     pub fin: usize,
     pub lignes: usize,
     pub test: bool,
+    /// Rien pour une fonction faite par une macro.
+    pub complexite: Option<Complexite>,
 }
 
 impl Fonction {
@@ -69,10 +73,20 @@ pub struct Donnees {
 pub fn charger(conn: &Connection) -> Result<Donnees> {
     let mut d = Donnees::default();
     let mut stmt = conn.prepare(
-        "SELECT depot, chemin, coalesce(cible, ''), fichier, ligne_debut, ligne_fin, lignes, coalesce(test, false)
-         FROM v_fonctions",
+        "SELECT depot, chemin, coalesce(cible, ''), fichier, ligne_debut, ligne_fin, lignes, coalesce(test, false),
+                cyclomatique, cognitive, imbrication
+         FROM v_fonctions LEFT JOIN v_complexites USING (depot, chemin)",
     )?;
     let lignes = stmt.query_map([], |r| {
+        let complexite = match (r.get::<_, Option<i64>>(8)?, r.get::<_, Option<i64>>(9)?, r.get::<_, Option<i64>>(10)?)
+        {
+            (Some(cyclomatique), Some(cognitive), Some(imbrication)) => Some(Complexite {
+                cyclomatique: cyclomatique as u32,
+                cognitive: cognitive as u32,
+                imbrication: imbrication as u32,
+            }),
+            _ => None,
+        };
         Ok(Fonction {
             depot: r.get(0)?,
             chemin: r.get(1)?,
@@ -82,6 +96,7 @@ pub fn charger(conn: &Connection) -> Result<Donnees> {
             fin: r.get::<_, i64>(5)? as usize,
             lignes: r.get::<_, i64>(6)? as usize,
             test: r.get(7)?,
+            complexite,
         })
     })?;
     for f in lignes {
@@ -160,6 +175,19 @@ pub fn fonctions_longues<'a>(d: &'a Donnees, depot: &str, seuil: usize) -> Vec<&
     let mut v: Vec<&Fonction> =
         d.fonctions.iter().filter(|f| f.depot == depot && f.du_code() && f.lignes > seuil).collect();
     v.sort_by(|a, b| b.lignes.cmp(&a.lignes).then(a.chemin.cmp(&b.chemin)));
+    v
+}
+
+/// Fonctions du code d'un dépôt dont la complexité cognitive atteint `seuil`, de la plus difficile
+/// à lire à la plus simple.
+pub fn fonctions_complexes<'a>(d: &'a Donnees, depot: &str, seuil: u32) -> Vec<(&'a Fonction, Complexite)> {
+    let mut v: Vec<(&Fonction, Complexite)> = d
+        .fonctions
+        .iter()
+        .filter(|f| f.depot == depot && f.du_code())
+        .filter_map(|f| f.complexite.filter(|c| c.cognitive >= seuil).map(|c| (f, c)))
+        .collect();
+    v.sort_by(|(a, x), (b, y)| y.cognitive.cmp(&x.cognitive).then(a.chemin.cmp(&b.chemin)));
     v
 }
 
@@ -716,6 +744,7 @@ mod tests {
             fin: 2,
             lignes: 2,
             test: false,
+            complexite: None,
         };
         let a = |appelant: &str, appele: &str, genre: &str| Appel {
             depot: "d".into(),

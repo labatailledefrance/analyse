@@ -3,9 +3,10 @@
 Outils d'analyse du code de [La Bataille de France](https://labatailledefrance.fr). Ils relèvent la structure des dépôts Rust du jeu et la rangent dans une base [DuckDB](https://duckdb.org), qu'on interroge en ligne de commande ou en SQL.
 
 - **Graphe d'appels**, dont les nœuds sont les fonctions et les liens les appels possibles, et **graphe ECS** : les systèmes Bevy, leur planification, et les composants, ressources et messages qu'ils lisent et écrivent. Les deux viennent de l'index SCIP de [rust-analyzer](https://rust-analyzer.github.io), qui résout les noms comme le compilateur.
-- **Archéologie git** : par fichier, les commits qui l'ont modifié et les fichiers modifiés avec lui.
+- **Complexité** de chaque fonction, lue dans l'arbre de syntaxe : cyclomatique (les cas à essayer), cognitive (l'effort de lecture : chaque rupture du fil compte, d'autant plus qu'elle est imbriquée) et plus grande imbrication.
+- **Archéologie git** : par fichier, les commits qui l'ont modifié et les fichiers modifiés avec lui ; **points chauds** (fichiers souvent modifiés et difficiles à lire) ; **chantiers** (modules de dépôts différents que les mêmes décisions, citées par le titre des commits, font bouger ensemble).
 - **Règles d'architecture**, vérifiées en CI et avant chaque PR : fonctions et fichiers trop longs, données écrites hors de leur domaine, cycles entre modules, fonctions presque identiques, motifs interdits (la cadence du tick écrite en dur…).
-- **Revue d'une branche** avant sa PR : ce que les changements touchent, mesuré, et les questions à se poser sur l'implémentation.
+- **Revue d'une branche** avant sa PR : ce que les changements touchent, mesuré, ce qu'ils ont ajouté à la complexité, et les questions à se poser sur l'implémentation.
 - **Rapport** de structure de plusieurs dépôts : CSV et graphes des modules.
 
 ## Utilisation
@@ -22,7 +23,10 @@ analyse exporter app::app -p 2 -f mermaid -o app.mmd     # sous-graphe en Mermai
 analyse ecs zombies --voisins -f mermaid -o zombies.mmd  # systèmes et données (texte par défaut)
 analyse couplage                                         # données écrites par un module, lues par un autre
 analyse sql "SELECT * FROM v_systemes LIMIT 5"
-analyse archeologie beta1-server                         # historique git
+analyse archeologie beta1-common beta1-server beta1-client   # historique git
+analyse points-chauds -n 20                              # où découper rapporte le plus
+analyse chantiers -n 20                                  # modules liés d'un dépôt à l'autre
+analyse sql "SELECT chemin, cognitive FROM v_complexites ORDER BY cognitive DESC LIMIT 20"
 analyse regles beta1-server                              # règles d'architecture (échoue sur une infraction)
 analyse revue beta1-server                               # revue de la branche avant sa PR
 analyse rapport beta1-common beta1-server beta1-client --documentation documentation
@@ -71,6 +75,7 @@ Une fonction se désigne par son chemin (`beta1_server::zombies::peupler`), la f
 | `--sens appeles\|appelants\|deux` | sens d'un export |
 | `-f`, `--format mermaid\|dot` | format d'un export |
 | `-o`, `--sortie FICHIER` | fichier de sortie d'un export |
+| `-n`, `--nombre N` | `points-chauds`, `chantiers` : lignes montrées (30) |
 | `--externes` | garder les fonctions hors des dépôts relevés (std, Bevy…) |
 | `--tests` | garder les fonctions de test |
 | `--voisins` | `ecs` : ajouter les autres systèmes qui touchent les mêmes données |
@@ -108,7 +113,7 @@ Les tiles et les assets, servis à part en HTTP, ne sont pas demandés. Un serve
 
 ## Base
 
-Chaque passage d'un outil sur un dépôt est un **relevé** (dépôt, commit, branche, date) ; les relevés s'accumulent. Les vues `v_fonctions`, `v_appels`, `v_types`, `v_systemes`, `v_acces` et `v_ensembles` ne gardent que le dernier relevé de chaque dépôt ; les tables du même nom sans `v_` les gardent tous. La clé commune est le chemin d'une fonction ou d'un type, sans version : les appels du serveur vers `beta1_common` rejoignent les définitions relevées dans `beta1-common`. L'archéologie va dans `git_fichiers` et `git_paires` (vues `v_git_fichiers`, `v_git_paires`).
+Chaque passage d'un outil sur un dépôt est un **relevé** (dépôt, commit, branche, date) ; les relevés s'accumulent. Les vues `v_fonctions`, `v_complexites`, `v_appels`, `v_types`, `v_systemes`, `v_acces` et `v_ensembles` ne gardent que le dernier relevé de chaque dépôt ; les tables du même nom sans `v_` les gardent tous. La clé commune est le chemin d'une fonction ou d'un type, sans version : les appels du serveur vers `beta1_common` rejoignent les définitions relevées dans `beta1-common`. L'archéologie va dans `git_fichiers`, `git_paires` et `git_commits` (vues `v_git_fichiers`, `v_git_paires`, `v_git_commits`).
 
 ## Compilation
 

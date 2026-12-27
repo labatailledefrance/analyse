@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
+use duckdb::Connection;
 use regex::Regex;
 
-use crate::archeologie;
-use crate::mesures::{self, Donnees, Sources};
+use crate::archeologie::{self, Historique};
+use crate::base;
+use crate::mesures::{self, Donnees, Fonction, Sources};
 use crate::regles::Config;
 
 /// Champ CSV : entre guillemets s'il le faut.
@@ -68,6 +70,70 @@ fn dot(d: &Donnees, krate: &str, sans: &[String], poids_min: u32) -> String {
     t
 }
 
+/// Lignes d'un fichier d'un dépôt.
+fn nombre_de_lignes(racine: &Path, fichier: &str) -> usize {
+    std::fs::read_to_string(racine.join(fichier)).map(|x| x.lines().count()).unwrap_or(0)
+}
+
+/// Taille d'un dépôt : fichiers, lignes, essais, fonctions, systèmes, commits.
+fn taille_du_depot(d: &Donnees, depot: &str, racine: &Path, sources: &[String], hist: &Historique) -> Vec<String> {
+    let krate = depot.replace('-', "_");
+    let essais: usize = ["tests", "benches"]
+        .iter()
+        .flat_map(|x| mesures::fichiers(racine, x))
+        .map(|f| nombre_de_lignes(racine, &f))
+        .sum();
+    vec![
+        depot.to_string(),
+        sources.len().to_string(),
+        sources.iter().map(|f| nombre_de_lignes(racine, f)).sum::<usize>().to_string(),
+        essais.to_string(),
+        mesures::essais(racine).to_string(),
+        d.fonctions.iter().filter(|f| f.depot == depot && f.du_code()).count().to_string(),
+        d.systemes.iter().filter(|x| mesures::crate_de(x) == krate).count().to_string(),
+        hist.commits.to_string(),
+    ]
+}
+
+/// Fichiers de `src/` d'un dépôt : lignes, retouches, plus longue fonction.
+fn tableau_des_fichiers(
+    d: &Donnees,
+    depot: &str,
+    racine: &Path,
+    sources: &[String],
+    hist: &Historique,
+) -> Vec<Vec<String>> {
+    let mut longueur: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in d.fonctions.iter().filter(|f| f.depot == depot && f.du_code()) {
+        let e = longueur.entry(f.fichier.as_str()).or_default();
+        *e = (*e).max(f.lignes);
+    }
+    let ligne = |f: &String| {
+        vec![
+            depot.to_string(),
+            f.clone(),
+            nombre_de_lignes(racine, f).to_string(),
+            hist.commits_de(f).to_string(),
+            longueur.get(f.as_str()).copied().unwrap_or(0).to_string(),
+        ]
+    };
+    sources.iter().map(ligne).collect()
+}
+
+/// Dépôt, chemin, fichier, première ligne et longueur d'une fonction.
+fn ligne_de_fonction(f: &Fonction) -> Vec<String> {
+    vec![f.depot.clone(), f.court().to_string(), f.fichier.clone(), f.debut.to_string(), f.lignes.to_string()]
+}
+
+/// Lectures croisées des relevés de la base : points chauds et chantiers.
+pub fn croisements(conn: &Connection, sortie: &Path) -> Result<()> {
+    for (nom, requete) in [("points_chauds", archeologie::POINTS_CHAUDS), ("chantiers", archeologie::CHANTIERS)] {
+        let (colonnes, lignes) = base::requete(conn, requete)?;
+        csv(sortie, nom, &colonnes.iter().map(String::as_str).collect::<Vec<_>>(), &lignes)?;
+    }
+    Ok(())
+}
+
 pub fn rapport(
     d: &Donnees,
     depots: &BTreeMap<String, PathBuf>,
@@ -79,6 +145,7 @@ pub fn rapport(
     let mut taille = Vec::new();
     let mut fichiers = Vec::new();
     let mut longues = Vec::new();
+    let mut complexes = Vec::new();
     let mut cycles = Vec::new();
     let mut ecritures = Vec::new();
     let mut motifs = Vec::new();
@@ -90,49 +157,12 @@ pub fn rapport(
         let krate = depot.replace('-', "_");
         let hist = archeologie::relever(racine, "HEAD").unwrap_or_default();
         let srcs = mesures::fichiers(racine, "src");
-        let lignes_src: usize =
-            srcs.iter().map(|f| std::fs::read_to_string(racine.join(f)).map(|x| x.lines().count()).unwrap_or(0)).sum();
-        let lignes_tests: usize = ["tests", "benches"]
-            .iter()
-            .flat_map(|x| mesures::fichiers(racine, x))
-            .map(|f| std::fs::read_to_string(racine.join(f)).map(|x| x.lines().count()).unwrap_or(0))
-            .sum();
-        let nb_fonctions = d.fonctions.iter().filter(|f| &f.depot == depot && f.du_code()).count();
-        let nb_systemes = d.systemes.iter().filter(|x| mesures::crate_de(x) == krate).count();
-        taille.push(vec![
-            depot.clone(),
-            srcs.len().to_string(),
-            lignes_src.to_string(),
-            lignes_tests.to_string(),
-            mesures::essais(racine).to_string(),
-            nb_fonctions.to_string(),
-            nb_systemes.to_string(),
-            hist.commits.to_string(),
-        ]);
-        // Fichiers : taille et retouches, plus longue fonction.
-        let mut max_fn: BTreeMap<&str, usize> = BTreeMap::new();
-        for f in d.fonctions.iter().filter(|f| &f.depot == depot && f.du_code()) {
-            let e = max_fn.entry(f.fichier.as_str()).or_default();
-            *e = (*e).max(f.lignes);
-        }
-        for f in &srcs {
-            let n = std::fs::read_to_string(racine.join(f)).map(|x| x.lines().count()).unwrap_or(0);
-            fichiers.push(vec![
-                depot.clone(),
-                f.clone(),
-                n.to_string(),
-                hist.commits_de(f).to_string(),
-                max_fn.get(f.as_str()).copied().unwrap_or(0).to_string(),
-            ]);
-        }
-        for f in mesures::fonctions_longues(d, depot, 100) {
-            longues.push(vec![
-                depot.clone(),
-                f.court().to_string(),
-                f.fichier.clone(),
-                f.debut.to_string(),
-                f.lignes.to_string(),
-            ]);
+        taille.push(taille_du_depot(d, depot, racine, &srcs, &hist));
+        fichiers.extend(tableau_des_fichiers(d, depot, racine, &srcs, &hist));
+        longues.extend(mesures::fonctions_longues(d, depot, 100).into_iter().map(ligne_de_fonction));
+        for (f, c) in mesures::fonctions_complexes(d, depot, 15) {
+            let valeurs = [c.cognitive, c.cyclomatique, c.imbrication].map(|n| n.to_string());
+            complexes.push([ligne_de_fonction(f), valeurs.to_vec()].concat());
         }
         let graphe = mesures::graphe_modules(d, &krate);
         let tailles = mesures::taille_modules(d, &krate);
@@ -158,15 +188,7 @@ pub fn rapport(
         for o in mesures::chercher_motifs(racine, &config.motifs()?)? {
             motifs.push(vec![depot.clone(), o.motif, o.fichier, o.ligne.to_string(), o.texte]);
         }
-        for f in mesures::sans_appelant(d, depot) {
-            morts.push(vec![
-                depot.clone(),
-                f.court().to_string(),
-                f.fichier.clone(),
-                f.debut.to_string(),
-                f.lignes.to_string(),
-            ]);
-        }
+        morts.extend(mesures::sans_appelant(d, depot).into_iter().map(ligne_de_fonction));
         for p in hist.paires.iter().filter(|p| {
             p.a.starts_with("src/")
                 && p.b.starts_with("src/")
@@ -198,6 +220,12 @@ pub fn rapport(
     )?;
     csv(sortie, "fichiers", &["depot", "fichier", "lignes", "commits", "fonction_max"], &fichiers)?;
     csv(sortie, "fonctions_longues", &["depot", "fonction", "fichier", "ligne", "lignes"], &longues)?;
+    csv(
+        sortie,
+        "fonctions_complexes",
+        &["depot", "fonction", "fichier", "ligne", "lignes", "cognitive", "cyclomatique", "imbrication"],
+        &complexes,
+    )?;
     csv(sortie, "cycles", &["depot", "cycle", "module", "lignes", "taille_cycle"], &cycles)?;
     csv(sortie, "ecritures", &["depot", "donnee", "proprietaire", "ecrivains_etrangers"], &ecritures)?;
     csv(
