@@ -7,6 +7,7 @@
 mod archeologie;
 mod base;
 mod complexite;
+mod couverture;
 mod ecs;
 mod graphe;
 mod index;
@@ -127,9 +128,20 @@ enum Commande {
         #[arg(short, long, default_value_t = 30)]
         nombre: u32,
     },
+    /// Ce que les essais ou une partie rejouée font tourner, d'après un relevé LCOV de
+    /// `cargo llvm-cov` fait sur HEAD : modules peu éprouvés, fonctions jamais passées.
+    Couverture {
+        depot: PathBuf,
+        /// Relevé LCOV (`cargo llvm-cov --lcov`).
+        releve: PathBuf,
+        #[arg(short, long, default_value_t = 40)]
+        nombre: u32,
+        #[arg(short = 'o', long)]
+        sortie: Option<PathBuf>,
+    },
     /// Requête SQL libre sur la base (vues v_fonctions, v_complexites, v_appels, v_types,
-    /// v_systemes, v_acces, v_ensembles, v_git_fichiers, v_git_paires, v_git_commits ; tables
-    /// brutes avec tous les relevés).
+    /// v_systemes, v_acces, v_ensembles, v_couvertures, v_fonctions_couvertes, v_git_fichiers,
+    /// v_git_paires, v_git_commits ; tables brutes avec tous les relevés).
     Sql { requete: String },
     /// Archéologie git : commits, lignes ajoutées et retirées par fichier, fichiers modifiés ensemble.
     Archeologie {
@@ -249,6 +261,22 @@ fn relever_historique(conn: &duckdb::Connection, depot: &Path, reference: &str) 
     Ok(())
 }
 
+/// Range un relevé LCOV dans la base et rend le rapport de couverture du dépôt.
+fn couvrir(conn: &duckdb::Connection, base: &Path, depot: &Path, releve: &Path, nombre: u32) -> Result<String> {
+    assurer_releve(conn, base, depot)?;
+    let (racine, nom) = nom_depot(depot)?;
+    let lcov = std::fs::read_to_string(releve).with_context(|| releve.display().to_string())?;
+    let passages = couverture::lire(&lcov, &racine)?;
+    let revision = base::Revision {
+        revision: git(&racine, &["rev-parse", "HEAD"]),
+        branche: git(&racine, &["branch", "--show-current"]),
+        modifie: false,
+    };
+    let id = base::nouveau_releve(conn, &nom, "couverture", &revision)?;
+    base::ecrire_couverture(conn, id, &passages)?;
+    couverture::rapport(conn, &nom, nombre)
+}
+
 /// Nom d'un dépôt d'après son dossier.
 fn nom_depot(depot: &Path) -> Result<(PathBuf, String)> {
     let depot = depot.canonicalize().with_context(|| depot.display().to_string())?;
@@ -339,6 +367,9 @@ fn lancer(cli: Cli) -> Result<()> {
             afficher(&conn, &format!("{} LIMIT {nombre}", archeologie::POINTS_CHAUDS))?;
         }
         Commande::Chantiers { nombre } => afficher(&conn, &format!("{} LIMIT {nombre}", archeologie::CHANTIERS))?,
+        Commande::Couverture { depot, releve, nombre, sortie } => {
+            ecrire(&couvrir(&conn, &cli.base, &depot, &releve, nombre)?, sortie.as_deref())?;
+        }
         Commande::Sql { requete } => afficher(&conn, &requete)?,
         Commande::Archeologie { depots, reference } => {
             for d in &depots {
