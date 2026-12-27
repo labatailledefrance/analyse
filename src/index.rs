@@ -36,6 +36,13 @@ pub struct Plage {
     pub c1: u32,
 }
 
+/// Position d'un nœud de syn, comme celles de l'index : (ligne à partir de 0, colonne en
+/// caractères).
+pub fn position(s: proc_macro2::Span) -> (u32, u32) {
+    let p = s.start();
+    (p.line.saturating_sub(1) as u32, p.column as u32)
+}
+
 impl Plage {
     fn contient(&self, l: u32, c: u32) -> bool {
         (l, c) >= (self.l0, self.c0) && (l, c) <= (self.l1, self.c1)
@@ -75,6 +82,9 @@ pub struct Fonction {
     pub ligne_debut: u32,
     pub ligne_fin: u32,
     pub test: bool,
+    /// Document et position du nom (pour retrouver sa définition dans l'arbre de syn).
+    pub document: usize,
+    pub position: (u32, u32),
 }
 
 #[derive(Debug, Clone)]
@@ -422,6 +432,8 @@ impl IndexDepot {
                             fichier: d.fichier.clone(),
                             ligne_debut: p.l0 + 1,
                             ligne_fin: p.l1 + 1,
+                            document: i,
+                            position: (o.ligne, o.debut),
                         });
                     }
                 } else if genre == Genre::Type {

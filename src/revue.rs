@@ -9,8 +9,15 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::archeologie::{self, Historique};
+use crate::complexite;
 use crate::mesures::{self, Donnees, Fonction, Sources};
 use crate::regles::{self, Config, Dette, Verdict};
+
+/// Complexité cognitive à partir de laquelle une fonction touchée est montrée : celle où clippy
+/// avertit par défaut.
+const COGNITIVE_VUE: u32 = 25;
+/// Fonctions montrées au plus.
+const COMPLEXES_VUES: usize = 15;
 
 /// Questions de la remise en question, à chaque PR.
 const QUESTIONS: &[&str] = &[
@@ -35,6 +42,39 @@ fn touchees<'a>(d: &'a Donnees, depot: &str, fichier: &str, plages: &[(usize, us
     // Une fonction englobée par une autre (fermeture, fonction locale) : garder la plus petite.
     v.sort_by_key(|f| (f.debut, std::cmp::Reverse(f.fin)));
     v
+}
+
+/// Fonctions touchées difficiles à lire, et ce qu'elles étaient avant la branche : la complexité
+/// monte d'un cas à la fois, sans que la longueur alerte.
+fn section_complexite(t: &mut String, racine: &Path, ancetre: &str, rs: &BTreeMap<&String, &Vec<(usize, usize)>>) {
+    let mut lignes = Vec::new();
+    for (f, plages) in rs.iter().filter(|(f, _)| f.starts_with("src/")) {
+        let apres = complexite::lire(&std::fs::read_to_string(racine.join(f)).unwrap_or_default());
+        let avant: BTreeMap<String, u32> = archeologie::contenu(racine, ancetre, f)
+            .map(|s| complexite::lire(&s).into_iter().map(|m| (m.nom, m.complexite.cognitive)).collect())
+            .unwrap_or_default();
+        for m in apres {
+            let touchee = plages.iter().any(|&(a, b)| a <= m.lignes.1 && b >= m.lignes.0);
+            if touchee && m.complexite.cognitive >= COGNITIVE_VUE && !m.nom.starts_with("tests::") {
+                let avant = avant.get(&m.nom).map(u32::to_string).unwrap_or_else(|| "nouvelle".into());
+                lignes.push((m.complexite, format!("`{}` ({f}:{})", m.nom, m.lignes.0), avant));
+            }
+        }
+    }
+    if lignes.is_empty() {
+        return;
+    }
+    lignes.sort_by(|(a, x, _), (b, y, _)| b.cognitive.cmp(&a.cognitive).then(x.cmp(y)));
+    let _ = writeln!(t, "## Fonctions touchées difficiles à lire (complexité cognitive de {COGNITIVE_VUE} et plus)\n");
+    let _ = writeln!(t, "| Fonction | Cognitive | Avant | Cyclomatique | Imbrication |");
+    let _ = writeln!(t, "|---|---:|---:|---:|---:|");
+    for (c, nom, avant) in lignes.iter().take(COMPLEXES_VUES) {
+        let _ = writeln!(t, "| {nom} | {} | {avant} | {} | {} |", c.cognitive, c.cyclomatique, c.imbrication);
+    }
+    if lignes.len() > COMPLEXES_VUES {
+        let _ = writeln!(t, "\nEt {} autre(s).", lignes.len() - COMPLEXES_VUES);
+    }
+    let _ = writeln!(t);
 }
 
 /// Modules touchés pris dans un cycle.
@@ -150,6 +190,8 @@ pub fn revue(
         }
         let _ = writeln!(t);
     }
+
+    section_complexite(&mut t, racine, &archeologie::ancetre(racine, base)?, &rs);
 
     // Appels des fonctions touchées vers d'autres domaines de la crate.
     let chemins: BTreeSet<&str> = fonctions_touchees.iter().map(|f| f.chemin.as_str()).collect();

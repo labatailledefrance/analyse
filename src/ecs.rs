@@ -20,7 +20,7 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Expr, FnArg, GenericArgument, PathArguments, Type};
 
-use crate::index::{Arete, IndexDepot};
+use crate::index::{Arete, IndexDepot, position};
 
 #[derive(Debug, Clone)]
 pub struct Systeme {
@@ -68,12 +68,6 @@ pub struct Ecs {
     pub aretes: Vec<Arete>,
     /// Fichiers que syn n'a pas pu lire.
     pub illisibles: Vec<String>,
-}
-
-/// Position d'un nœud de syn : (ligne à partir de 0, colonne en caractères), comme l'index.
-fn position(s: proc_macro2::Span) -> (u32, u32) {
-    let p = s.start();
-    (p.line.saturating_sub(1) as u32, p.column as u32)
 }
 
 /// Texte source d'un nœud, espaces resserrés.

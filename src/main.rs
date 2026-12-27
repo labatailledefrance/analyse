@@ -6,6 +6,7 @@
 
 mod archeologie;
 mod base;
+mod complexite;
 mod ecs;
 mod graphe;
 mod index;
@@ -114,8 +115,21 @@ enum Commande {
     },
     /// Couplage entre domaines : données écrites par un module et lues par un autre.
     Couplage,
-    /// Requête SQL libre sur la base (vues v_fonctions, v_appels, v_types, v_systemes,
-    /// v_acces, v_ensembles, v_git_fichiers, v_git_paires ; tables brutes avec tous les relevés).
+    /// Fichiers souvent modifiés et difficiles à lire, d'après les relevés d'`archeologie` et
+    /// d'`indexer` : là où découper rapporte le plus.
+    PointsChauds {
+        #[arg(short, long, default_value_t = 30)]
+        nombre: u32,
+    },
+    /// Modules de dépôts différents que les mêmes décisions font bouger ensemble, d'après les
+    /// relevés d'`archeologie`.
+    Chantiers {
+        #[arg(short, long, default_value_t = 30)]
+        nombre: u32,
+    },
+    /// Requête SQL libre sur la base (vues v_fonctions, v_complexites, v_appels, v_types,
+    /// v_systemes, v_acces, v_ensembles, v_git_fichiers, v_git_paires, v_git_commits ; tables
+    /// brutes avec tous les relevés).
     Sql { requete: String },
     /// Archéologie git : commits, lignes ajoutées et retirées par fichier, fichiers modifiés ensemble.
     Archeologie {
@@ -191,6 +205,7 @@ fn indexer(conn: &duckdb::Connection, base: &Path, depot: &Path) -> Result<()> {
     }
     let releve = base::nouveau_releve(conn, &nom, "graphe", &revision)?;
     base::ecrire_graphe(conn, releve, &idx, &ecs)?;
+    base::ecrire_complexites(conn, releve, &complexite::relever(&idx))?;
     let mut genres: BTreeMap<&str, usize> = BTreeMap::new();
     for a in &idx.aretes {
         *genres.entry(a.genre).or_default() += 1;
@@ -211,6 +226,26 @@ fn indexer(conn: &duckdb::Connection, base: &Path, depot: &Path) -> Result<()> {
     if !ecs.illisibles.is_empty() {
         eprintln!("  fichiers que syn n'a pas lus : {}", ecs.illisibles.join(", "));
     }
+    Ok(())
+}
+
+/// Relève l'historique git d'un dépôt.
+fn relever_historique(conn: &duckdb::Connection, depot: &Path, reference: &str) -> Result<()> {
+    let (depot, nom) = nom_depot(depot)?;
+    let h = archeologie::relever(&depot, reference)?;
+    let revision = base::Revision {
+        revision: git(&depot, &["rev-parse", reference]),
+        branche: git(&depot, &["branch", "--show-current"]),
+        modifie: false,
+    };
+    let releve = base::nouveau_releve(conn, &nom, "archeologie", &revision)?;
+    base::ecrire_archeologie(conn, releve, &h)?;
+    println!(
+        "{nom} : {} commits, {} fichiers Rust, {} paires de fichiers",
+        h.commits,
+        h.fichiers.len(),
+        h.paires.len()
+    );
     Ok(())
 }
 
@@ -240,6 +275,13 @@ fn ecrire(texte: &str, sortie: Option<&Path>) -> Result<()> {
         }
         None => print!("{texte}"),
     }
+    Ok(())
+}
+
+/// Affiche le résultat d'une requête, en tableau.
+fn afficher(conn: &duckdb::Connection, requete: &str) -> Result<()> {
+    let (c, l) = base::requete(conn, requete)?;
+    print!("{}", base::tableau(&c, &l));
     Ok(())
 }
 
@@ -292,31 +334,15 @@ fn lancer(cli: Cli) -> Result<()> {
         Commande::Ecs { motif, voisins, format, sortie } => {
             ecrire(&graphe::ecs(&conn, motif.as_deref(), voisins, format)?, sortie.as_deref())?;
         }
-        Commande::Couplage => {
-            let (c, l) = base::requete(&conn, graphe::COUPLAGE)?;
-            print!("{}", base::tableau(&c, &l));
+        Commande::Couplage => afficher(&conn, graphe::COUPLAGE)?,
+        Commande::PointsChauds { nombre } => {
+            afficher(&conn, &format!("{} LIMIT {nombre}", archeologie::POINTS_CHAUDS))?;
         }
-        Commande::Sql { requete } => {
-            let (c, l) = base::requete(&conn, &requete)?;
-            print!("{}", base::tableau(&c, &l));
-        }
+        Commande::Chantiers { nombre } => afficher(&conn, &format!("{} LIMIT {nombre}", archeologie::CHANTIERS))?,
+        Commande::Sql { requete } => afficher(&conn, &requete)?,
         Commande::Archeologie { depots, reference } => {
             for d in &depots {
-                let (d, nom) = nom_depot(d)?;
-                let h = archeologie::relever(&d, &reference)?;
-                let revision = base::Revision {
-                    revision: git(&d, &["rev-parse", &reference]),
-                    branche: git(&d, &["branch", "--show-current"]),
-                    modifie: false,
-                };
-                let releve = base::nouveau_releve(&conn, &nom, "archeologie", &revision)?;
-                base::ecrire_archeologie(&conn, releve, &h)?;
-                println!(
-                    "{nom} : {} commits, {} fichiers Rust, {} paires de fichiers",
-                    h.commits,
-                    h.fichiers.len(),
-                    h.paires.len()
-                );
+                relever_historique(&conn, d, &reference)?;
             }
         }
         Commande::Regles { depot, dette, accepter, sortie } => {
@@ -363,11 +389,13 @@ fn lancer(cli: Cli) -> Result<()> {
             let mut racines = BTreeMap::new();
             for d in &depots {
                 assurer_releve(&conn, &cli.base, d)?;
+                relever_historique(&conn, d, "HEAD")?;
                 let (r, nom) = nom_depot(d)?;
                 racines.insert(nom, r);
             }
             let donnees = mesures::charger(&conn)?;
             rapport::rapport(&donnees, &racines, &sortie, documentation.as_deref())?;
+            rapport::croisements(&conn, &sortie)?;
         }
     }
     Ok(())

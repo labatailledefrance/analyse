@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use duckdb::types::Value;
 use duckdb::{Connection, params};
 
+use crate::complexite::Complexite;
 use crate::ecs::Ecs;
 use crate::index::IndexDepot;
 
@@ -69,6 +70,20 @@ CREATE TABLE IF NOT EXISTS git_fichiers (
 );
 -- Paires de fichiers modifiés par les mêmes commits.
 CREATE TABLE IF NOT EXISTS git_paires (releve INTEGER, a VARCHAR, b VARCHAR, ensemble INTEGER);
+-- Commits qui touchent du Rust : décisions citées par le titre et modules de src/ modifiés,
+-- listes séparées par « ; » ; instant en secondes Unix.
+CREATE TABLE IF NOT EXISTS git_commits (
+    releve INTEGER, revision VARCHAR, instant BIGINT, titre VARCHAR, decisions VARCHAR,
+    modules VARCHAR, fichiers INTEGER
+);
+-- Complexité des fonctions, lue par syn : à part des fonctions, qu'une macro peut faire sans
+-- que syn les voie.
+CREATE TABLE IF NOT EXISTS complexites (
+    releve INTEGER, chemin VARCHAR, cyclomatique INTEGER, cognitive INTEGER, imbrication INTEGER
+);
+CREATE OR REPLACE VIEW v_git_commits AS
+    SELECT r.depot, t.* FROM git_commits t
+    JOIN (SELECT max(id) AS id, depot FROM releves WHERE outil = 'archeologie' GROUP BY depot) r ON t.releve = r.id;
 CREATE OR REPLACE VIEW v_git_fichiers AS
     SELECT r.depot, t.* FROM git_fichiers t
     JOIN (SELECT max(id) AS id, depot FROM releves WHERE outil = 'archeologie' GROUP BY depot) r ON t.releve = r.id;
@@ -79,6 +94,8 @@ CREATE OR REPLACE VIEW releves_courants AS
     SELECT max(id) AS id, depot FROM releves WHERE outil = 'graphe' GROUP BY depot;
 CREATE OR REPLACE VIEW v_fonctions AS
     SELECT r.depot, t.* FROM fonctions t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_complexites AS
+    SELECT r.depot, t.* FROM complexites t JOIN releves_courants r ON t.releve = r.id;
 CREATE OR REPLACE VIEW v_appels AS
     SELECT r.depot, t.* FROM appels t JOIN releves_courants r ON t.releve = r.id;
 CREATE OR REPLACE VIEW v_types AS
@@ -117,6 +134,16 @@ pub fn nouveau_releve(conn: &Connection, depot: &str, outil: &str, r: &Revision)
 
 fn liste(v: &[String]) -> Option<String> {
     (!v.is_empty()).then(|| v.join("; "))
+}
+
+/// Écrit la complexité des fonctions d'un relevé.
+pub fn ecrire_complexites(conn: &Connection, releve: i64, complexites: &[(String, Complexite)]) -> Result<()> {
+    let mut a = conn.appender("complexites")?;
+    for (chemin, c) in complexites {
+        a.append_row(params![releve, chemin, c.cyclomatique, c.cognitive, c.imbrication])?;
+    }
+    a.flush()?;
+    Ok(())
 }
 
 /// Écrit le graphe d'appels et le graphe ECS d'un relevé.
@@ -202,13 +229,28 @@ pub fn ecrire_archeologie(conn: &Connection, releve: i64, h: &crate::archeologie
         a.append_row(params![releve, p.a, p.b, p.ensemble])?;
     }
     a.flush()?;
+    let mut a = conn.appender("git_commits")?;
+    for c in &h.changements {
+        a.append_row(params![
+            releve,
+            c.revision,
+            c.instant,
+            c.titre,
+            liste(&c.decisions),
+            liste(&c.modules),
+            c.fichiers
+        ])?;
+    }
+    a.flush()?;
     Ok(())
 }
 
-/// Révision et état du dernier relevé du graphe d'un dépôt.
+/// Révision et état du dernier relevé du graphe d'un dépôt. Un relevé sans complexités vient d'une
+/// version de l'outil qui ne les mesurait pas : il est donné comme modifié, donc à refaire.
 pub fn dernier_releve(conn: &Connection, depot: &str) -> Result<Option<(Option<String>, bool)>> {
     let mut stmt = conn.prepare(
-        "SELECT revision, coalesce(modifie, false) FROM releves WHERE depot = ? AND outil = 'graphe' ORDER BY id DESC LIMIT 1",
+        "SELECT revision, coalesce(modifie, false) OR NOT EXISTS (SELECT 1 FROM complexites c WHERE c.releve = r.id)
+         FROM releves r WHERE depot = ? AND outil = 'graphe' ORDER BY id DESC LIMIT 1",
     )?;
     let mut rows = stmt.query(params![depot])?;
     Ok(match rows.next()? {
