@@ -13,6 +13,7 @@ use duckdb::types::Value;
 use duckdb::{Connection, params};
 
 use crate::complexite::Complexite;
+use crate::couverture::Passage;
 use crate::ecs::Ecs;
 use crate::index::IndexDepot;
 
@@ -81,6 +82,8 @@ CREATE TABLE IF NOT EXISTS git_commits (
 CREATE TABLE IF NOT EXISTS complexites (
     releve INTEGER, chemin VARCHAR, cyclomatique INTEGER, cognitive INTEGER, imbrication INTEGER
 );
+-- Couverture (cargo llvm-cov) : passages sur chaque ligne de code du dépôt.
+CREATE TABLE IF NOT EXISTS couvertures (releve INTEGER, fichier VARCHAR, ligne INTEGER, passages UBIGINT);
 CREATE OR REPLACE VIEW v_git_commits AS
     SELECT r.depot, t.* FROM git_commits t
     JOIN (SELECT max(id) AS id, depot FROM releves WHERE outil = 'archeologie' GROUP BY depot) r ON t.releve = r.id;
@@ -96,6 +99,19 @@ CREATE OR REPLACE VIEW v_fonctions AS
     SELECT r.depot, t.* FROM fonctions t JOIN releves_courants r ON t.releve = r.id;
 CREATE OR REPLACE VIEW v_complexites AS
     SELECT r.depot, t.* FROM complexites t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_couvertures AS
+    SELECT r.depot, t.* FROM couvertures t
+    JOIN (SELECT max(id) AS id, depot FROM releves WHERE outil = 'couverture' GROUP BY depot) r ON t.releve = r.id;
+-- Fonctions du code (ni essais, ni exemples) : lignes mesurées, lignes passées au moins une fois.
+CREATE OR REPLACE VIEW v_fonctions_couvertes AS
+    SELECT f.depot, f.chemin, f.fichier, f.ligne_debut, coalesce(any_value(x.cognitive), 0) AS cognitive,
+           count(DISTINCT c.ligne) AS mesurees, count(DISTINCT c.ligne) FILTER (WHERE c.passages > 0) AS passees
+    FROM v_fonctions f
+    JOIN v_couvertures c
+      ON c.depot = f.depot AND c.fichier = f.fichier AND c.ligne BETWEEN f.ligne_debut AND f.ligne_fin
+    LEFT JOIN v_complexites x ON x.depot = f.depot AND x.chemin = f.chemin
+    WHERE NOT f.test AND f.fichier LIKE 'src/%'
+    GROUP BY f.depot, f.chemin, f.fichier, f.ligne_debut;
 CREATE OR REPLACE VIEW v_appels AS
     SELECT r.depot, t.* FROM appels t JOIN releves_courants r ON t.releve = r.id;
 CREATE OR REPLACE VIEW v_types AS
@@ -240,6 +256,16 @@ pub fn ecrire_archeologie(conn: &Connection, releve: i64, h: &crate::archeologie
             liste(&c.modules),
             c.fichiers
         ])?;
+    }
+    a.flush()?;
+    Ok(())
+}
+
+/// Écrit la couverture d'un relevé.
+pub fn ecrire_couverture(conn: &Connection, releve: i64, passages: &[Passage]) -> Result<()> {
+    let mut a = conn.appender("couvertures")?;
+    for p in passages {
+        a.append_row(params![releve, p.fichier, p.ligne, p.passages])?;
     }
     a.flush()?;
     Ok(())
