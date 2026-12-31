@@ -15,6 +15,8 @@ use tungstenite::{Bytes, Message, WebSocket};
 const ATTENTE_OUVERTURE: Duration = Duration::from_secs(20);
 /// Octets lus d'avance par un lien lent : le retard doit rester dans le réseau, pas dans le bot.
 const LECTURE_LENTE: usize = 4096;
+/// Octets lus d'avance par les autres : tungstenite en réserve 128 Kio, et mille bots sont sur la même machine.
+const LECTURE: usize = 16 * 1024;
 /// Débit gardé en réserve par un lien lent (s).
 const RESERVE: f64 = 0.25;
 
@@ -66,8 +68,8 @@ impl Lien {
         tcp.set_nodelay(true)?;
         tcp.set_read_timeout(Some(ATTENTE_OUVERTURE))?;
         tcp.set_write_timeout(Some(ATTENTE_OUVERTURE))?;
-        let config = WebSocketConfig::default();
-        let config = if debit.is_some() { config.read_buffer_size(LECTURE_LENTE) } else { config };
+        let lecture = if debit.is_some() { LECTURE_LENTE } else { LECTURE };
+        let config = WebSocketConfig::default().read_buffer_size(lecture);
         let (ws, _) = tungstenite::client_tls_with_config(requete, tcp, Some(config), None)
             .map_err(|e| anyhow!("poignée de main : {e}"))?;
         let mut lien = Lien { ws, debit: debit.map(|d| Debit::new(d, Instant::now())) };
