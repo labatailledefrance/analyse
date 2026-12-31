@@ -64,6 +64,8 @@ pub struct Bot<'a> {
     camera: Option<Camera>,
     /// Dernier pas de la caméra.
     pas: Instant,
+    /// Unités sous sa caméra : le serveur n'en dit que ce qui change.
+    unites: Vec<UniteVue>,
     selection: Vec<u32>,
     /// Quand il l'a faite ; `None` : à faire.
     choisie: Option<Instant>,
@@ -86,6 +88,7 @@ impl<'a> Bot<'a> {
             lien: None,
             camera: None,
             pas: arrivee,
+            unites: Vec::new(),
             selection: Vec::new(),
             choisie: None,
             a_dire: false,
@@ -142,12 +145,7 @@ impl<'a> Bot<'a> {
     fn recevoir(&mut self, m: &[u8], t: Instant) -> Result<()> {
         let rang = messages::rang(m, &SERVEUR);
         self.releve.compter(rang, m.len(), t);
-        let agit = match SERVEUR[rang] {
-            "welcome" | "rejected" | "state" | "liaison" | "ordre_perdu" => true,
-            "unites" => self.choisie.is_none() || self.en_route.is_some(),
-            _ => false,
-        };
-        if !agit {
+        if !matches!(SERVEUR[rang], "welcome" | "rejected" | "state" | "liaison" | "ordre_perdu" | "unites") {
             return Ok(());
         }
         match ServerMessage::decode(m).map_err(|_| anyhow!("message « {} » illisible", SERVEUR[rang]))? {
@@ -156,7 +154,12 @@ impl<'a> Bot<'a> {
             ServerMessage::State { tick, .. } => self.releve.etat(tick, t),
             ServerMessage::Liaison { niveau } => self.releve.niveau = self.releve.niveau.max(niveau),
             ServerMessage::OrdrePerdu { .. } => self.releve.ordres.perdus += 1,
-            ServerMessage::Unites { unites, .. } => self.regarder(&unites, t),
+            ServerMessage::Unites { unites, .. } => {
+                let mut vues = std::mem::take(&mut self.unites);
+                unites.recevoir(&mut vues);
+                self.regarder(&vues, t);
+                self.unites = vues;
+            }
             _ => {}
         }
         Ok(())
