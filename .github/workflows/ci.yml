@@ -9,29 +9,29 @@ permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@90d53ce5557b07ad1d86e7457011395e288af0cc # v2.9.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@dc429d22e45d06b72e8643a03884198235ed2d19 # v2.14.0
     permissions:
       contents: read
   securite:
-    uses: labatailledefrance/.github/.github/workflows/securite.yml@90d53ce5557b07ad1d86e7457011395e288af0cc # v2.9.0
+    uses: labatailledefrance/.github/.github/workflows/securite.yml@dc429d22e45d06b72e8643a03884198235ed2d19 # v2.14.0
     permissions:
       contents: read
   codeql:
     if: github.event.repository.visibility == 'public'
-    uses: labatailledefrance/.github/.github/workflows/codeql.yml@90d53ce5557b07ad1d86e7457011395e288af0cc # v2.9.0
+    uses: labatailledefrance/.github/.github/workflows/codeql.yml@dc429d22e45d06b72e8643a03884198235ed2d19 # v2.14.0
     permissions:
       contents: read
       actions: read
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@90d53ce5557b07ad1d86e7457011395e288af0cc # v2.9.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@dc429d22e45d06b72e8643a03884198235ed2d19 # v2.14.0
     permissions:
       contents: read
   # Règles d'architecture (analyse.toml du dépôt, hors de la dette analyse-dette.toml) :
   # échoue sur toute nouvelle infraction.
   analyse:
-    uses: labatailledefrance/.github/.github/workflows/analyse.yml@90d53ce5557b07ad1d86e7457011395e288af0cc # v2.9.0
+    uses: labatailledefrance/.github/.github/workflows/analyse.yml@dc429d22e45d06b72e8643a03884198235ed2d19 # v2.14.0
     permissions:
       contents: read
 
@@ -68,7 +68,7 @@ jobs:
   discord:
     if: ${{ !cancelled() }}
     needs: [rust, securite, codeql, dco, analyse, outil]
-    uses: labatailledefrance/.github/.github/workflows/discord.yml@90d53ce5557b07ad1d86e7457011395e288af0cc # v2.9.0
+    uses: labatailledefrance/.github/.github/workflows/discord.yml@dc429d22e45d06b72e8643a03884198235ed2d19 # v2.14.0
     with:
       resultats: ${{ toJSON(needs) }}
     secrets:
