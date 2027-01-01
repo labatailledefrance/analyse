@@ -30,7 +30,7 @@ clap.workspace = true
 # Base d'analyse : DuckDB embarqué (compilé avec le binaire).
 duckdb = { version = "=1.20001.0", features = ["bundled"] }
 # Positions des nœuds de syn (ligne, colonne) : pour les relier aux occurrences de SCIP.
-proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
+proc-macro2 = { version = "=1.0.113", features = ["span-locations"] }
 # Index SCIP de rust-analyzer (protobuf). `protobuf` à la version exacte qu'épingle
 # `scip` : son trait `Message` lit l'index.
 scip = "=0.10.0"
