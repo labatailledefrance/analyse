@@ -36,7 +36,7 @@ proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 scip = "=0.10.0"
 protobuf = "=3.7.2"
 # Signatures des systèmes Bevy et appels add_systems.
-syn = { version = "=3.0.10", features = ["full", "visit"] }
+syn = { version = "=3.0.12", features = ["full", "visit"] }
 # Configuration des règles (analyse.toml) et dette acceptée (analyse-dette.toml).
 serde = { version = "=1.0.230", features = ["derive"] }
 toml = "=1.2.3"
