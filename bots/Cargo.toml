@@ -13,7 +13,7 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 # Le protocole : au même tag que le serveur mesuré, qui refuse tout autre.
-beta1-common = { version = "=0.176.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.176.0" }
+beta1-common = { version = "=0.177.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.177.0" }
 # WebSocket (même version que le serveur et le client), TLS par rustls pour passer par l'ingress.
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 # Seulement pour choisir le fournisseur de cryptographie du rustls de tungstenite.
