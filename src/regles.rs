@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::domaines;
 use crate::mesures::{self, Donnees, Motif, Sources};
 
 pub const CONFIG: &str = "analyse.toml";
@@ -31,6 +32,9 @@ pub struct Seuils {
     /// Modules hors du calcul des cycles : racine de composition (`app`) et modules
     /// transversaux qui connaissent tous les domaines par construction (instantanés…).
     pub transversaux: Vec<String>,
+    /// Les cycles se cherchent par tout ce que les modules se prennent (types, champs, constantes), entre les
+    /// sous-modules d'un domaine aussi, et non par leurs seuls appels.
+    pub cycles_par_types: bool,
     /// Similarité à partir de laquelle deux fonctions sont des doublons.
     pub doublon_min: f64,
     /// Lignes au moins des fonctions comparées.
@@ -43,6 +47,7 @@ impl Default for Seuils {
             fonction_max: 150,
             fichier_max: 2000,
             transversaux: vec!["app".into(), "main".into(), "lib".into(), "racine".into()],
+            cycles_par_types: false,
             doublon_min: 0.8,
             doublon_lignes: 15,
         }
@@ -276,17 +281,15 @@ fn verifier_ecritures(d: &Donnees, depot: &str, dette: &Dette, v: &mut Verdict) 
     }
 }
 
-pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette: &Dette) -> Result<Verdict> {
-    let s = &config.regles;
-    let mut v = Verdict::default();
+/// Cycles entre modules, par les appels ou par tout ce qu'ils se prennent.
+fn verifier_cycles(d: &Donnees, depot: &str, s: &Seuils, dette: &Dette, v: &mut Verdict) {
     let krate = depot.replace('-', "_");
-
-    verifier_tailles(d, depot, racine, s, dette, &mut v);
-    verifier_ecritures(d, depot, dette, &mut v);
-
-    // Cycles entre modules.
-    let graphe = mesures::graphe_modules(d, &krate);
-    for c in mesures::cycles(&graphe, &krate, &s.transversaux) {
+    let cycles = if s.cycles_par_types {
+        domaines::tous_les_cycles(d.dependances(depot), &s.transversaux)
+    } else {
+        mesures::cycles(&mesures::graphe_modules(d, &krate), &krate, &s.transversaux)
+    };
+    for c in cycles {
         v.actuelle.cycles.push(c.clone());
         if cycle_couvert(&c, &dette.cycles) {
             v.retrecie.cycles.push(c);
@@ -309,6 +312,15 @@ pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette:
             }
         }
     }
+}
+
+pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette: &Dette) -> Result<Verdict> {
+    let s = &config.regles;
+    let mut v = Verdict::default();
+
+    verifier_tailles(d, depot, racine, s, dette, &mut v);
+    verifier_ecritures(d, depot, dette, &mut v);
+    verifier_cycles(d, depot, s, dette, &mut v);
 
     // Doublons dans le dépôt.
     let mut sources = Sources::new(BTreeMap::from([(depot.to_string(), racine.to_path_buf())]));

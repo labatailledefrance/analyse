@@ -396,6 +396,11 @@ impl IndexDepot {
         self.positions.get(&(document, ligne, colonne)).map(String::as_str)
     }
 
+    /// Documents qui définissent un symbole ; vide : il vient d'ailleurs.
+    pub fn documents_de(&self, symbole: &str) -> &[usize] {
+        self.definitions.get(symbole).map_or(&[], Vec::as_slice)
+    }
+
     /// Définition d'un symbole : (document, ligne, colonne du nom).
     pub fn definition(&self, symbole: &str) -> Option<(usize, u32, u32)> {
         let docs = self.definitions.get(symbole)?;

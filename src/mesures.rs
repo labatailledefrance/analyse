@@ -59,6 +59,20 @@ pub struct Acces {
     pub mode: String,
 }
 
+/// Un module se sert d'un symbole qu'un autre définit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependance {
+    /// Modules, par leur fichier (`app::camera` ; vide : la racine de la crate).
+    pub de: String,
+    pub vers: String,
+    /// Nom du symbole pris, type compris (`camera::VueRes`, `Terrain::hauteur`).
+    pub symbole: String,
+    pub test: bool,
+    pub nombre: u32,
+    pub fichier: String,
+    pub ligne: u32,
+}
+
 /// Les derniers relevés de chaque dépôt.
 #[derive(Debug, Default)]
 pub struct Donnees {
@@ -68,6 +82,15 @@ pub struct Donnees {
     /// Type → derives (`Component; Reflect`…).
     pub types: BTreeMap<String, String>,
     pub systemes: BTreeSet<String>,
+    /// Dépôt → ce que ses modules se prennent.
+    pub dependances: BTreeMap<String, Vec<Dependance>>,
+}
+
+impl Donnees {
+    /// Dépendances entre les modules d'un dépôt.
+    pub fn dependances(&self, depot: &str) -> &[Dependance] {
+        self.dependances.get(depot).map_or(&[], Vec::as_slice)
+    }
 }
 
 pub fn charger(conn: &Connection) -> Result<Donnees> {
@@ -133,6 +156,26 @@ pub fn charger(conn: &Connection) -> Result<Donnees> {
     let lignes = stmt.query_map([], |r| r.get::<_, String>(0))?;
     for s in lignes {
         d.systemes.insert(s?);
+    }
+    let mut stmt =
+        conn.prepare("SELECT depot, de, vers, symbole, test, nombre, fichier, ligne FROM v_dependances ORDER BY ALL")?;
+    let lignes = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            Dependance {
+                de: r.get(1)?,
+                vers: r.get(2)?,
+                symbole: r.get(3)?,
+                test: r.get(4)?,
+                nombre: r.get::<_, i64>(5)? as u32,
+                fichier: r.get(6)?,
+                ligne: r.get::<_, i64>(7)? as u32,
+            },
+        ))
+    })?;
+    for x in lignes {
+        let (depot, x) = x?;
+        d.dependances.entry(depot).or_default().push(x);
     }
     Ok(d)
 }
