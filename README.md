@@ -3,11 +3,11 @@
 Outils d'analyse du code de [La Bataille de France](https://labatailledefrance.fr). Ils relèvent la structure des dépôts Rust du jeu et la rangent dans une base [DuckDB](https://duckdb.org), qu'on interroge en ligne de commande ou en SQL.
 
 - **Graphe d'appels**, dont les nœuds sont les fonctions et les liens les appels possibles, et **graphe ECS** : les systèmes Bevy, leur planification, et les composants, ressources et messages qu'ils lisent et écrivent. Les deux viennent de l'index SCIP de [rust-analyzer](https://rust-analyzer.github.io), qui résout les noms comme le compilateur.
-- **Domaines** : ce que les modules se prennent, fonctions, types, champs et constantes, essais à part ; les cycles qui en viennent, entre domaines et dans un domaine, et ce qui s'accroche aux modules transversaux.
+- **Domaines** : ce que les modules se prennent, fonctions, types, champs et constantes, essais à part ; les cycles qui en viennent, entre domaines (modules transversaux compris ou non) et dans un domaine, et ce qui s'accroche aux modules transversaux.
 - **Complexité** de chaque fonction, lue dans l'arbre de syntaxe : cyclomatique (les cas à essayer), cognitive (l'effort de lecture : chaque rupture du fil compte, d'autant plus qu'elle est imbriquée) et plus grande imbrication.
 - **Archéologie git** : par fichier, les commits qui l'ont modifié et les fichiers modifiés avec lui ; **points chauds** (fichiers souvent modifiés et difficiles à lire) ; **chantiers** (modules de dépôts différents que les mêmes décisions, citées par le titre des commits, font bouger ensemble).
 - **Couverture** : ce que les essais, ou une partie rejouée, font vraiment tourner (`cargo llvm-cov`), croisé avec le graphe et la complexité : domaines peu éprouvés, fonctions jamais passées, fonctions difficiles à lire dont la moitié n'a jamais servi.
-- **Règles d'architecture**, vérifiées en CI et avant chaque PR : fonctions et fichiers trop longs, données écrites hors de leur domaine, cycles entre modules, fonctions presque identiques, motifs interdits (la cadence du tick écrite en dur…).
+- **Règles d'architecture**, vérifiées en CI et avant chaque PR : fonctions et fichiers trop longs, données écrites hors de leur domaine, cycles entre modules, liens qui remontent d'une couche à une autre, fonctions presque identiques, motifs interdits (la cadence du tick écrite en dur…).
 - **Revue d'une branche** avant sa PR : ce que les changements touchent, mesuré, ce qu'ils ont ajouté à la complexité, et les questions à se poser sur l'implémentation.
 - **Rapport** de structure de plusieurs dépôts : CSV et graphes des modules.
 
@@ -59,6 +59,19 @@ motif = '^\s*(pub(\([a-z]+\))?\s+)?const\s+[A-Z0-9_]+\s*:\s*u(32|64)\s*=\s*[0-9_
 contexte = '(?i)tick'       # les commentaires au-dessus doivent aussi le vérifier
 exclure = 'TICKS_PER_SECOND'
 message = "durée écrite en nombre de ticks : l'écrire en secondes avec TICKS_PER_SECOND"
+
+[[couches]]                 # facultatif : les couches, du bas vers le haut
+nom = "socle"
+domaines = ["charte", "sol"]
+
+[[couches]]
+nom = "etat"
+verifiee = false            # provisoire, le temps d'un découpage
+domaines = ["state", "vue"]
+
+[[couches]]
+nom = "composition"
+domaines = ["app"]
 ```
 
 | Règle | Infraction |
@@ -66,8 +79,11 @@ message = "durée écrite en nombre de ticks : l'écrire en secondes avec TICKS_
 | `fonction-longue`, `fichier-long` | au-delà du seuil, ou une entrée de la dette qui grandit |
 | `ecriture-hors-domaine` | un composant ou une ressource écrit par un système d'un autre module que le sien (les messages sont faits pour ça) |
 | `cycle` | modules qui dépendent les uns des autres, par des appels directs, hors des transversaux ; avec `cycles_par_types`, par tout ce qu'ils se prennent (types, champs, constantes), entre les sous-modules d'un domaine aussi |
+| `couche` | un domaine prend quelque chose (type, champ, constante, fonction ; essais exclus) à une couche au-dessus de la sienne ; un domaine absent des couches, rangé deux fois ou qui n'existe plus |
 | `doublon` | deux fonctions de même forme (noms de variables ignorés) |
 | `motif` | une ligne de code qui vérifie un motif interdit |
+
+Un domaine est le premier segment du chemin d'un module. Dès qu'une couche est déclarée, chacun a la sienne ; la racine de la crate (`lib.rs`, `main.rs`) n'en a pas : elle assemble tout, et aucun domaine ne lui prend rien. Une infraction `couche` **n'entre jamais dans la dette**, même avec `--accepter`, et aucun réglage n'accepte un lien en particulier. Le temps d'un découpage, `verifiee = false` suspend la règle pour les domaines d'une couche entière : `regles` compte les liens qui en remontent encore, et dit quand il n'y en a plus. Ce réglage est provisoire : il se retire couche par couche.
 
 Les infractions présentes à l'arrivée d'une règle sont la **dette**, dans `analyse-dette.toml` : elle ne fait pas échouer `regles`, mais ne peut que rétrécir. `analyse regles <dépôt> --dette` la réécrit sans ce qui est corrigé ; `--accepter` y fait entrer les infractions actuelles, sur décision explicite. Une exception légitime à un motif s'écrit dans le code, là où elle est : `// analyse: autorise <motif> : raison`.
 

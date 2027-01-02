@@ -7,14 +7,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::path::Path;
 
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ImplItem, Item, Meta, Token};
 
-use crate::index::{Document, IndexDepot, position};
-use crate::mesures::{self, Dependance, Noeud};
+use crate::index::{self, Document, IndexDepot, position};
+use crate::mesures::{self, Dependance, Donnees, Noeud};
 use crate::symbole::{self, Genre};
 
 /// Symboles donnés en exemple d'un lien, au plus.
@@ -170,11 +171,29 @@ pub fn extraire(index: &IndexDepot) -> Vec<Dependance> {
     res.into_values().collect()
 }
 
+/// Domaines de la bibliothèque d'un dépôt, d'après ses fichiers, sans la racine ni les modules d'essai.
+pub fn du_depot(racine: &Path) -> BTreeSet<String> {
+    let mut essais = Essais::default();
+    for f in ["src/lib.rs", "src/main.rs"] {
+        if let Ok(f) = syn::parse_file(&std::fs::read_to_string(racine.join(f)).unwrap_or_default()) {
+            essais.visit_file(&f);
+        }
+    }
+    mesures::fichiers(racine, "src")
+        .iter()
+        .map(String::as_str)
+        .filter(|f| index::cible(f).is_none())
+        .filter_map(module)
+        .map(|m| domaine(&m).to_string())
+        .filter(|d| !d.is_empty() && !essais.modules.contains(d))
+        .collect()
+}
+
 /// Lien entre deux domaines : ce que l'un prend à l'autre, et combien de fois.
 pub type Liens = BTreeMap<(String, String), BTreeMap<String, u32>>;
 
 /// Domaine d'un module : son premier segment.
-fn domaine(m: &str) -> &str {
+pub fn domaine(m: &str) -> &str {
     m.split("::").next().unwrap_or(m)
 }
 
@@ -226,6 +245,18 @@ pub fn tous_les_cycles(dependances: &[Dependance], transversaux: &[String]) -> V
     res
 }
 
+/// Ce qui lie les modules d'un cycle : leurs seuls appels, ou tout ce qu'ils se prennent.
+pub const PAR_APPELS: &str = "appels";
+pub const PAR_TYPES: &str = "types";
+
+/// Cycles d'un dépôt par les appels, puis par les types (sous-modules compris), avec ce qui les lie.
+pub fn cycles_du_depot(d: &Donnees, depot: &str, transversaux: &[String]) -> Vec<(&'static str, Vec<String>)> {
+    let krate = depot.replace('-', "_");
+    let appels = mesures::cycles(&mesures::graphe_modules(d, &krate), &krate, transversaux);
+    let types = tous_les_cycles(d.dependances(depot), transversaux);
+    appels.into_iter().map(|c| (PAR_APPELS, c)).chain(types.into_iter().map(|c| (PAR_TYPES, c))).collect()
+}
+
 /// Domaines qui ont des sous-modules.
 fn parents(dependances: &[Dependance]) -> BTreeSet<String> {
     dependances
@@ -246,11 +277,17 @@ fn exemples(s: &BTreeMap<String, u32>) -> String {
     t
 }
 
-fn section_cycles(t: &mut String, l: &Liens, sans: &[String]) {
-    for c in cycles(l, sans) {
+/// Cycles sans les modules de `sans`, et leurs liens à double sens ; `autour` : seulement ceux qui touchent ces modules.
+fn section_cycles(t: &mut String, l: &Liens, sans: &[String], autour: Option<&[String]>) {
+    let trouves = cycles(l, sans);
+    if trouves.is_empty() {
+        let _ = writeln!(t, "Aucun.");
+    }
+    let montre = |a: &String, b: &String| autour.is_none_or(|m| m.contains(a) || m.contains(b));
+    for c in trouves {
         let _ = writeln!(t, "- **{} modules** : {}", c.len(), c.join(", "));
         let dedans = |m: &String| c.contains(m);
-        for ((a, b), s) in l.iter().filter(|((a, b), _)| a < b && dedans(a) && dedans(b)) {
+        for ((a, b), s) in l.iter().filter(|((a, b), _)| a < b && dedans(a) && dedans(b) && montre(a, b)) {
             if let Some(retour) = l.get(&(b.clone(), a.clone())) {
                 let _ = writeln!(t, "  - {a} → {b} : {} ; {b} → {a} : {}", exemples(s), exemples(retour));
             }
@@ -263,7 +300,11 @@ pub fn rapport(depot: &str, dependances: &[Dependance], transversaux: &[String])
     let l = liens(dependances);
     let mut t = format!("# Domaines de {depot}, par tout ce qu'ils se prennent\n\n");
     let _ = writeln!(t, "## Cycles entre domaines, hors {}\n", transversaux.join(", "));
-    section_cycles(&mut t, &l, transversaux);
+    section_cycles(&mut t, &l, transversaux, None);
+    if !transversaux.is_empty() {
+        let _ = writeln!(t, "\n## Cycles entre domaines, {} compris\n", transversaux.join(", "));
+        section_cycles(&mut t, &l, &[], Some(transversaux));
+    }
 
     let _ = writeln!(t, "\n## Ce que les domaines prennent aux modules transversaux\n");
     for x in transversaux {
@@ -288,7 +329,7 @@ pub fn rapport(depot: &str, dependances: &[Dependance], transversaux: &[String])
         let li = liens_internes(dependances, &p);
         if !cycles(&li, &[]).is_empty() {
             let _ = writeln!(t, "### {p}\n");
-            section_cycles(&mut t, &li, &[]);
+            section_cycles(&mut t, &li, &[], None);
             t.push('\n');
         }
     }
@@ -377,7 +418,20 @@ mod tests {
         assert_eq!(cycles(&liens(&v), &[]), [["app", "calques", "interface"]]);
         let r = rapport("x", &v, &t);
         assert!(r.contains("calques → interface : `Contenu` ; interface → calques : `Couche`"), "{r}");
+        let (sans, avec) = r.split_once("## Cycles entre domaines, app compris").unwrap();
+        assert!(sans.contains("**2 modules** : calques, interface"), "{r}");
+        assert!(avec.contains("**3 modules** : app, calques, interface"), "{r}");
+        assert!(avec.contains("app → calques : `CalquesPlugin` ; calques → app : `StateRes`"), "{r}");
+        assert!(!avec.contains("calques → interface"), "{r}");
         assert!(r.contains("**app** : 1 domaines") && r.contains("`StateRes` : 1"), "{r}");
+    }
+
+    #[test]
+    fn cycles_par_les_types_seuls() {
+        let v = vec![d("a", "b", "T", false), d("b", "a", "U", false)];
+        let d = Donnees { dependances: BTreeMap::from([("x".to_string(), v)]), ..Default::default() };
+        assert_eq!(cycles_du_depot(&d, "x", &[]), [(PAR_TYPES, vec!["a".to_string(), "b".to_string()])]);
+        assert!(cycles_du_depot(&d, "x", &["b".to_string()]).is_empty());
     }
 
     #[test]

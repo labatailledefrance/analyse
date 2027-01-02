@@ -7,6 +7,7 @@
 mod archeologie;
 mod base;
 mod complexite;
+mod couches;
 mod couverture;
 mod domaines;
 mod ecs;
@@ -118,7 +119,7 @@ enum Commande {
     /// Couplage entre domaines : données écrites par un module et lues par un autre.
     Couplage,
     /// Dépendances entre les domaines d'un dépôt par tout ce qu'ils se prennent (types, champs, constantes,
-    /// fonctions), dans un domaine aussi : cycles, et ce qui s'accroche aux modules transversaux. Réindexe
+    /// fonctions), dans un domaine aussi : cycles, modules transversaux compris ou non, et ce qui s'accroche aux modules transversaux. Réindexe
     /// le dépôt si son dernier relevé n'est pas celui de HEAD.
     Domaines {
         depot: PathBuf,
@@ -400,7 +401,7 @@ fn lancer(cli: Cli) -> Result<()> {
             let config = regles::Config::lire(&racine)?;
             let ancienne = regles::Dette::lire(&racine)?;
             let donnees = mesures::charger(&conn)?;
-            let verdict = regles::verifier(&donnees, &nom, &racine, &config, &ancienne)?;
+            let mut verdict = regles::verifier(&donnees, &nom, &racine, &config, &ancienne)?;
             let texte = regles::rapport(&nom, &verdict, &ancienne);
             print!("{texte}");
             if let Some(f) = &sortie {
@@ -413,7 +414,8 @@ fn lancer(cli: Cli) -> Result<()> {
                     eprintln!("dette réécrite : {} entrée(s) ({})", nouvelle.total(), regles::DETTE);
                 }
                 if accepter {
-                    return Ok(());
+                    // Le reste vient d'entrer dans la dette ; un lien entre couches n'y entre jamais.
+                    verdict.infractions.retain(|i| i.regle == regles::COUCHE);
                 }
             }
             if !verdict.infractions.is_empty() {

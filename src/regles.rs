@@ -16,11 +16,14 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::couches::{self, Couche};
 use crate::domaines;
 use crate::mesures::{self, Donnees, Motif, Sources};
 
 pub const CONFIG: &str = "analyse.toml";
 pub const DETTE: &str = "analyse-dette.toml";
+/// Règle des couches : la seule dont les infractions n'entrent jamais dans la dette.
+pub const COUCHE: &str = "couche";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -80,6 +83,9 @@ pub struct Config {
     pub regles: Seuils,
     #[serde(default)]
     pub motifs: Vec<MotifConfig>,
+    /// Couches, du bas vers le haut ; aucune : pas de vérification.
+    #[serde(default)]
+    pub couches: Vec<Couche>,
 }
 
 impl Config {
@@ -181,6 +187,8 @@ pub struct Verdict {
     pub infractions: Vec<Infraction>,
     /// Entrées de la dette qui n'ont plus lieu d'être (corrigées, ou plus petites).
     pub resorbees: Vec<String>,
+    /// Couches pas encore vérifiées (provisoire).
+    pub provisoires: Vec<String>,
     /// Toutes les infractions présentes, sous forme de dette.
     pub actuelle: Dette,
     /// La dette rétrécie : celle d'avant, sans ce qui est résorbé, aux tailles actuelles.
@@ -314,6 +322,16 @@ fn verifier_cycles(d: &Donnees, depot: &str, s: &Seuils, dette: &Dette, v: &mut 
     }
 }
 
+/// Liens qui remontent d'une couche à une autre, et domaines mal rangés.
+fn verifier_couches(d: &Donnees, depot: &str, racine: &Path, couches: &[Couche], v: &mut Verdict) {
+    if couches.is_empty() {
+        return;
+    }
+    let bilan = couches::verifier(couches, &domaines::du_depot(racine), d.dependances(depot));
+    v.infractions.extend(bilan.infractions.into_iter().map(|message| Infraction { regle: COUCHE, message }));
+    v.provisoires = bilan.provisoires;
+}
+
 pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette: &Dette) -> Result<Verdict> {
     let s = &config.regles;
     let mut v = Verdict::default();
@@ -321,6 +339,7 @@ pub fn verifier(d: &Donnees, depot: &str, racine: &Path, config: &Config, dette:
     verifier_tailles(d, depot, racine, s, dette, &mut v);
     verifier_ecritures(d, depot, dette, &mut v);
     verifier_cycles(d, depot, s, dette, &mut v);
+    verifier_couches(d, depot, racine, &config.couches, &mut v);
 
     // Doublons dans le dépôt.
     let mut sources = Sources::new(BTreeMap::from([(depot.to_string(), racine.to_path_buf())]));
@@ -398,6 +417,12 @@ pub fn rapport(depot: &str, v: &Verdict, dette: &Dette) -> String {
             let _ = writeln!(t, "- [{}] {}", i.regle, i.message);
         }
     }
+    if !v.provisoires.is_empty() {
+        let _ = writeln!(t, "\nCouches pas encore vérifiées (`verifiee = false`, provisoire) :\n");
+        for p in &v.provisoires {
+            let _ = writeln!(t, "- {p}");
+        }
+    }
     let _ = writeln!(t, "\nDette : {} entrée(s), dont {} résorbée(s).", dette.total(), v.resorbees.len());
     if !v.resorbees.is_empty() {
         let _ = writeln!(t, "\nRésorbé (à retirer de la dette : `analyse regles --dette`) :\n");
@@ -406,4 +431,58 @@ pub fn rapport(depot: &str, v: &Verdict, dette: &Dette) -> String {
         }
     }
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn couches_de_la_configuration() {
+        let t = "[[couches]]\nnom = \"socle\"\ndomaines = [\"sol\"]\n\n\
+                 [[couches]]\nnom = \"etat\"\nverifiee = false\ndomaines = [\"state\"]\n";
+        let c: Config = toml::from_str(t).unwrap();
+        let lues: Vec<(&str, bool)> = c.couches.iter().map(|c| (c.nom.as_str(), c.verifiee)).collect();
+        assert_eq!(lues, [("socle", true), ("etat", false)]);
+        // Aucun réglage n'accepte un lien en particulier.
+        assert!(toml::from_str::<Config>(&format!("{t}accepte = [\"state <- app\"]\n")).is_err());
+        assert!(toml::from_str::<Config>("[regles]\nfonction_max = 100\n").unwrap().couches.is_empty());
+    }
+
+    #[test]
+    fn couches_d_un_depot() {
+        let r = std::env::temp_dir().join(format!("analyse-couches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&r);
+        std::fs::create_dir_all(r.join("src/sol")).unwrap();
+        std::fs::write(r.join("src/lib.rs"), "pub mod sol;\npub mod state;\n#[cfg(test)]\nmod essais;\n").unwrap();
+        for f in ["sol/mod.rs", "sol/herbe.rs", "state.rs", "essais.rs"] {
+            std::fs::write(r.join("src").join(f), "").unwrap();
+        }
+        let lien = mesures::Dependance {
+            de: "sol::herbe".into(),
+            vers: "state".into(),
+            symbole: "StateRes".into(),
+            test: false,
+            nombre: 1,
+            fichier: "src/sol/herbe.rs".into(),
+            ligne: 7,
+        };
+        let d = Donnees { dependances: BTreeMap::from([("x".to_string(), vec![lien])]), ..Default::default() };
+        let t =
+            "[[couches]]\nnom = \"socle\"\ndomaines = [\"sol\"]\n[[couches]]\nnom = \"etat\"\ndomaines = [\"state\"]\n";
+        let mut c: Config = toml::from_str(t).unwrap();
+        let v = verifier(&d, "x", &r, &c, &Dette::default()).unwrap();
+        assert_eq!(v.infractions.len(), 1, "{:?}", v.infractions);
+        assert_eq!(v.infractions[0].regle, COUCHE);
+        assert!(v.infractions[0].message.contains("`StateRes` (src/sol/herbe.rs:7)"));
+        // Rien n'en passe dans la dette.
+        assert_eq!((v.actuelle.total(), v.retrecie.total()), (0, 0));
+        c.couches[0].verifiee = false;
+        let v = verifier(&d, "x", &r, &c, &Dette::default()).unwrap();
+        assert!(v.infractions.is_empty() && rapport("x", &v, &Dette::default()).contains("- socle : 1 lien(s)"));
+        c.couches.clear();
+        let v = verifier(&d, "x", &r, &c, &Dette::default()).unwrap();
+        assert!(v.infractions.is_empty() && v.provisoires.is_empty());
+        std::fs::remove_dir_all(&r).unwrap();
+    }
 }
