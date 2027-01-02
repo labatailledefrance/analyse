@@ -8,6 +8,7 @@ mod archeologie;
 mod base;
 mod complexite;
 mod couverture;
+mod domaines;
 mod ecs;
 mod graphe;
 mod index;
@@ -116,6 +117,14 @@ enum Commande {
     },
     /// Couplage entre domaines : données écrites par un module et lues par un autre.
     Couplage,
+    /// Dépendances entre les domaines d'un dépôt par tout ce qu'ils se prennent (types, champs, constantes,
+    /// fonctions), dans un domaine aussi : cycles, et ce qui s'accroche aux modules transversaux. Réindexe
+    /// le dépôt si son dernier relevé n'est pas celui de HEAD.
+    Domaines {
+        depot: PathBuf,
+        #[arg(short = 'o', long)]
+        sortie: Option<PathBuf>,
+    },
     /// Fichiers souvent modifiés et difficiles à lire, d'après les relevés d'`archeologie` et
     /// d'`indexer` : là où découper rapporte le plus.
     PointsChauds {
@@ -140,7 +149,7 @@ enum Commande {
         sortie: Option<PathBuf>,
     },
     /// Requête SQL libre sur la base (vues v_fonctions, v_complexites, v_appels, v_types,
-    /// v_systemes, v_acces, v_ensembles, v_couvertures, v_fonctions_couvertes, v_git_fichiers,
+    /// v_systemes, v_acces, v_ensembles, v_dependances, v_couvertures, v_fonctions_couvertes, v_git_fichiers,
     /// v_git_paires, v_git_commits ; tables brutes avec tous les relevés).
     Sql { requete: String },
     /// Archéologie git : commits, lignes ajoutées et retirées par fichier, fichiers modifiés ensemble.
@@ -218,6 +227,7 @@ fn indexer(conn: &duckdb::Connection, base: &Path, depot: &Path) -> Result<()> {
     let releve = base::nouveau_releve(conn, &nom, "graphe", &revision)?;
     base::ecrire_graphe(conn, releve, &idx, &ecs)?;
     base::ecrire_complexites(conn, releve, &complexite::relever(&idx))?;
+    base::ecrire_dependances(conn, releve, &domaines::extraire(&idx))?;
     let mut genres: BTreeMap<&str, usize> = BTreeMap::new();
     for a in &idx.aretes {
         *genres.entry(a.genre).or_default() += 1;
@@ -363,6 +373,14 @@ fn lancer(cli: Cli) -> Result<()> {
             ecrire(&graphe::ecs(&conn, motif.as_deref(), voisins, format)?, sortie.as_deref())?;
         }
         Commande::Couplage => afficher(&conn, graphe::COUPLAGE)?,
+        Commande::Domaines { depot, sortie } => {
+            assurer_releve(&conn, &cli.base, &depot)?;
+            let (racine, nom) = nom_depot(&depot)?;
+            let config = regles::Config::lire(&racine)?;
+            let donnees = mesures::charger(&conn)?;
+            let texte = domaines::rapport(&nom, donnees.dependances(&nom), &config.regles.transversaux);
+            ecrire(&texte, sortie.as_deref())?;
+        }
         Commande::PointsChauds { nombre } => {
             afficher(&conn, &format!("{} LIMIT {nombre}", archeologie::POINTS_CHAUDS))?;
         }

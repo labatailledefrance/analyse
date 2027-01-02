@@ -12,6 +12,7 @@ use regex::Regex;
 
 use crate::archeologie::{self, Historique};
 use crate::base;
+use crate::domaines;
 use crate::mesures::{self, Donnees, Fonction, Sources};
 use crate::regles::Config;
 
@@ -151,6 +152,7 @@ pub fn rapport(
     let mut motifs = Vec::new();
     let mut morts = Vec::new();
     let mut couples = Vec::new();
+    let mut dependances = Vec::new();
     for (depot, racine) in depots {
         let config = Config::lire(racine)?;
         let s = &config.regles;
@@ -177,6 +179,7 @@ pub fn rapport(
                 ]);
             }
         }
+        dependances.extend(domaines::lignes_csv(depot, d.dependances(depot)));
         for e in mesures::ecritures_hors_domaine(d, depot) {
             ecritures.push(vec![
                 depot.clone(),
@@ -227,6 +230,7 @@ pub fn rapport(
         &complexes,
     )?;
     csv(sortie, "cycles", &["depot", "cycle", "module", "lignes", "taille_cycle"], &cycles)?;
+    csv(sortie, "dependances", &["depot", "de", "vers", "symbole", "essai", "fois", "ou"], &dependances)?;
     csv(sortie, "ecritures", &["depot", "donnee", "proprietaire", "ecrivains_etrangers"], &ecritures)?;
     csv(
         sortie,

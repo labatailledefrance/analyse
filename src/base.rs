@@ -16,6 +16,7 @@ use crate::complexite::Complexite;
 use crate::couverture::Passage;
 use crate::ecs::Ecs;
 use crate::index::IndexDepot;
+use crate::mesures::Dependance;
 
 const SCHEMA: &str = r#"
 CREATE SEQUENCE IF NOT EXISTS releves_id;
@@ -82,6 +83,11 @@ CREATE TABLE IF NOT EXISTS git_commits (
 CREATE TABLE IF NOT EXISTS complexites (
     releve INTEGER, chemin VARCHAR, cyclomatique INTEGER, cognitive INTEGER, imbrication INTEGER
 );
+-- Ce qu'un module (un fichier) prend à un autre : type, champ, constante, fonction ; essais à part.
+CREATE TABLE IF NOT EXISTS dependances (
+    releve INTEGER, de VARCHAR, vers VARCHAR, symbole VARCHAR, test BOOLEAN, nombre INTEGER,
+    fichier VARCHAR, ligne INTEGER
+);
 -- Couverture (cargo llvm-cov) : passages sur chaque ligne de code du dépôt.
 CREATE TABLE IF NOT EXISTS couvertures (releve INTEGER, fichier VARCHAR, ligne INTEGER, passages UBIGINT);
 CREATE OR REPLACE VIEW v_git_commits AS
@@ -99,6 +105,8 @@ CREATE OR REPLACE VIEW v_fonctions AS
     SELECT r.depot, t.* FROM fonctions t JOIN releves_courants r ON t.releve = r.id;
 CREATE OR REPLACE VIEW v_complexites AS
     SELECT r.depot, t.* FROM complexites t JOIN releves_courants r ON t.releve = r.id;
+CREATE OR REPLACE VIEW v_dependances AS
+    SELECT r.depot, t.* FROM dependances t JOIN releves_courants r ON t.releve = r.id;
 CREATE OR REPLACE VIEW v_couvertures AS
     SELECT r.depot, t.* FROM couvertures t
     JOIN (SELECT max(id) AS id, depot FROM releves WHERE outil = 'couverture' GROUP BY depot) r ON t.releve = r.id;
@@ -157,6 +165,16 @@ pub fn ecrire_complexites(conn: &Connection, releve: i64, complexites: &[(String
     let mut a = conn.appender("complexites")?;
     for (chemin, c) in complexites {
         a.append_row(params![releve, chemin, c.cyclomatique, c.cognitive, c.imbrication])?;
+    }
+    a.flush()?;
+    Ok(())
+}
+
+/// Écrit les dépendances entre modules d'un relevé.
+pub fn ecrire_dependances(conn: &Connection, releve: i64, dependances: &[Dependance]) -> Result<()> {
+    let mut a = conn.appender("dependances")?;
+    for d in dependances {
+        a.append_row(params![releve, d.de, d.vers, d.symbole, d.test, d.nombre, d.fichier, d.ligne])?;
     }
     a.flush()?;
     Ok(())
@@ -271,11 +289,12 @@ pub fn ecrire_couverture(conn: &Connection, releve: i64, passages: &[Passage]) -
     Ok(())
 }
 
-/// Révision et état du dernier relevé du graphe d'un dépôt. Un relevé sans complexités vient d'une
-/// version de l'outil qui ne les mesurait pas : il est donné comme modifié, donc à refaire.
+/// Révision et état du dernier relevé du graphe d'un dépôt. Un relevé sans complexités ou sans dépendances vient
+/// d'une version de l'outil qui ne les mesurait pas : il est donné comme modifié, donc à refaire.
 pub fn dernier_releve(conn: &Connection, depot: &str) -> Result<Option<(Option<String>, bool)>> {
     let mut stmt = conn.prepare(
         "SELECT revision, coalesce(modifie, false) OR NOT EXISTS (SELECT 1 FROM complexites c WHERE c.releve = r.id)
+                OR NOT EXISTS (SELECT 1 FROM dependances d WHERE d.releve = r.id)
          FROM releves r WHERE depot = ? AND outil = 'graphe' ORDER BY id DESC LIMIT 1",
     )?;
     let mut rows = stmt.query(params![depot])?;
