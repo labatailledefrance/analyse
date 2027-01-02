@@ -126,6 +126,26 @@ fn ligne_de_fonction(f: &Fonction) -> Vec<String> {
     vec![f.depot.clone(), f.court().to_string(), f.fichier.clone(), f.debut.to_string(), f.lignes.to_string()]
 }
 
+/// Modules en cycle d'un dépôt, par les appels et par les types : numéro du cycle, lignes du module, taille du cycle.
+fn tableau_des_cycles(d: &Donnees, depot: &str, transversaux: &[String]) -> Vec<Vec<String>> {
+    let tailles = mesures::taille_modules(d, &depot.replace('-', "_"));
+    let mut lignes = Vec::new();
+    for (i, (par, c)) in domaines::cycles_du_depot(d, depot, transversaux).into_iter().enumerate() {
+        for m in &c {
+            let taille = tailles.get(m).copied().unwrap_or_else(|| taille_du_sous_module(d, depot, m));
+            let (numero, modules) = ((i + 1).to_string(), c.len().to_string());
+            lignes.push(vec![depot.to_string(), numero, m.clone(), taille.to_string(), modules, par.to_string()]);
+        }
+    }
+    lignes
+}
+
+/// Lignes des fonctions d'un sous-module (`interface::fret`), les siens compris.
+fn taille_du_sous_module(d: &Donnees, depot: &str, module: &str) -> usize {
+    let dedans = |f: &&Fonction| f.court().strip_prefix(module).is_some_and(|reste| reste.starts_with("::"));
+    d.fonctions.iter().filter(|f| f.depot == depot && f.du_code()).filter(dedans).map(|f| f.lignes).sum()
+}
+
 /// Lectures croisées des relevés de la base : points chauds et chantiers.
 pub fn croisements(conn: &Connection, sortie: &Path) -> Result<()> {
     for (nom, requete) in [("points_chauds", archeologie::POINTS_CHAUDS), ("chantiers", archeologie::CHANTIERS)] {
@@ -166,19 +186,7 @@ pub fn rapport(
             let valeurs = [c.cognitive, c.cyclomatique, c.imbrication].map(|n| n.to_string());
             complexes.push([ligne_de_fonction(f), valeurs.to_vec()].concat());
         }
-        let graphe = mesures::graphe_modules(d, &krate);
-        let tailles = mesures::taille_modules(d, &krate);
-        for (i, c) in mesures::cycles(&graphe, &krate, &s.transversaux).iter().enumerate() {
-            for m in c {
-                cycles.push(vec![
-                    depot.clone(),
-                    (i + 1).to_string(),
-                    m.clone(),
-                    tailles.get(m).copied().unwrap_or(0).to_string(),
-                    c.len().to_string(),
-                ]);
-            }
-        }
+        cycles.extend(tableau_des_cycles(d, depot, &s.transversaux));
         dependances.extend(domaines::lignes_csv(depot, d.dependances(depot)));
         for e in mesures::ecritures_hors_domaine(d, depot) {
             ecritures.push(vec![
@@ -229,7 +237,7 @@ pub fn rapport(
         &["depot", "fonction", "fichier", "ligne", "lignes", "cognitive", "cyclomatique", "imbrication"],
         &complexes,
     )?;
-    csv(sortie, "cycles", &["depot", "cycle", "module", "lignes", "taille_cycle"], &cycles)?;
+    csv(sortie, "cycles", &["depot", "cycle", "module", "lignes", "taille_cycle", "par"], &cycles)?;
     csv(sortie, "dependances", &["depot", "de", "vers", "symbole", "essai", "fois", "ou"], &dependances)?;
     csv(sortie, "ecritures", &["depot", "donnee", "proprietaire", "ecrivains_etrangers"], &ecritures)?;
     csv(

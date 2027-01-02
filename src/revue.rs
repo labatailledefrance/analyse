@@ -10,6 +10,7 @@ use anyhow::Result;
 
 use crate::archeologie::{self, Historique};
 use crate::complexite;
+use crate::domaines;
 use crate::mesures::{self, Donnees, Fonction, Sources};
 use crate::regles::{self, Config, Dette, Verdict};
 
@@ -77,27 +78,27 @@ fn section_complexite(t: &mut String, racine: &Path, ancetre: &str, rs: &BTreeMa
     let _ = writeln!(t);
 }
 
-/// Modules touchés pris dans un cycle.
+/// Modules touchés pris dans un cycle, par leurs appels ou par ce qu'ils se prennent.
 fn section_cycles(
     t: &mut String,
     d: &Donnees,
-    krate: &str,
+    depot: &str,
     transversaux: &[String],
     rs: &BTreeMap<&String, &Vec<(usize, usize)>>,
 ) {
-    let graphe = mesures::graphe_modules(d, krate);
-    let cycles = mesures::cycles(&graphe, krate, transversaux);
-    let modules: BTreeSet<String> =
-        rs.keys().filter(|f| f.starts_with("src/")).map(|f| mesures::module_du_fichier(f)).collect();
+    let modules: BTreeSet<String> = rs.keys().map(|f| f.as_str()).filter_map(domaines::module).collect();
+    let touche = |m: &str| {
+        modules.iter().any(|x| x.strip_prefix(m).is_some_and(|reste| reste.is_empty() || reste.starts_with("::")))
+    };
     let mut en_cycle = Vec::new();
-    for c in &cycles {
-        let touches: Vec<&String> = c.iter().filter(|m| modules.contains(*m)).collect();
+    for (par, c) in domaines::cycles_du_depot(d, depot, transversaux) {
+        let touches: Vec<&str> = c.iter().map(String::as_str).filter(|m| touche(m)).collect();
         if !touches.is_empty() {
             en_cycle.push(format!(
-                "- cycle de {} modules ({}) : touchés ici : **{}**",
+                "- cycle de {} modules par les {par} ({}) : touchés ici : **{}**",
                 c.len(),
                 c.join(", "),
-                touches.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")
+                touches.join(", ")
             ));
         }
     }
@@ -229,7 +230,7 @@ pub fn revue(
         let _ = writeln!(t);
     }
 
-    section_cycles(&mut t, d, &krate, &s.transversaux, &rs);
+    section_cycles(&mut t, d, depot, &s.transversaux, &rs);
     section_ecritures(&mut t, d, depot, &fonctions_touchees);
 
     // Doublons des fonctions touchées (seuil plus bas : ce qui ressemble mérite un regard).
